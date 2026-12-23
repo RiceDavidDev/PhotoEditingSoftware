@@ -2,12 +2,13 @@ import { useEffect, useState, type DragEvent } from 'react'
 import { DevelopView } from './develop/DevelopView'
 import { ExportDialog } from './export/ExportDialog'
 import { LibraryView } from './library/LibraryView'
-import { addDropped, complain, copyLook, flag, loadLibrary, open, pasteLook, rate, redo, step, undo, useStore, visiblePhotos } from './store'
+import { MergeDialog } from './merge/MergeDialog'
+import { addDropped, complain, copyLook, flag, loadLibrary, open, pasteLook, rate, redo, saveHistory, step, undo, useStore, visiblePhotos } from './store'
 
 function onKey(event: KeyboardEvent): void {
-  const { view, activeId, exporting, photos, filter } = useStore.getState()
+  const { view, activeId, exporting, merging, photos, filter } = useStore.getState()
   const target = event.target
-  if (exporting || target instanceof HTMLSelectElement) return
+  if (exporting || merging || target instanceof HTMLSelectElement) return
   if (target instanceof HTMLInputElement && target.type !== 'range') return
   const key = event.key.toLowerCase()
 
@@ -16,6 +17,7 @@ function onKey(event: KeyboardEvent): void {
     else if (key === 'y') redo()
     else if (key === 'c' && event.shiftKey) copyLook()
     else if (key === 'v' && event.shiftKey) pasteLook()
+    else if (key === 'f' && view === 'library') document.querySelector<HTMLInputElement>('.search')?.focus()
     else if (key === 'e' && activeId) useStore.setState({ exporting: true })
     else if (key === 'a' && view === 'library') useStore.setState({ selected: visiblePhotos(photos, filter).map(({ id }) => id) })
     else return
@@ -34,15 +36,19 @@ function onKey(event: KeyboardEvent): void {
 }
 
 export function App() {
-  const { view, activeId, selected, exporting, message } = useStore()
+  const { view, activeId, selected, exporting, merging, message } = useStore()
   useEffect(() => {
     void loadLibrary()
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('beforeunload', saveHistory)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('beforeunload', saveHistory)
+    }
   }, [])
   // Moving over a child fires "leave" on its parent, so count the ins and outs.
   const [depth, setDepth] = useState(0)
-  const hasFiles = (event: DragEvent): boolean => !exporting && event.dataTransfer.types.includes('Files')
+  const hasFiles = (event: DragEvent): boolean => !exporting && !merging && event.dataTransfer.types.includes('Files')
   return (
     <div
       className="app"
@@ -75,6 +81,7 @@ export function App() {
       </header>
       {view === 'library' ? <LibraryView /> : <DevelopView />}
       {exporting && <ExportDialog />}
+      {merging && <MergeDialog kind={merging} />}
       {depth > 0 && <div className="drop">Drop to add to your library</div>}
       {message && (
         <div className="message" role="status">

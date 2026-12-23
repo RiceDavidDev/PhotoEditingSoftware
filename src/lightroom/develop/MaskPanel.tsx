@@ -1,5 +1,5 @@
 import { neutralLook } from '@shared/settings'
-import type { Mask, MaskLook } from '@shared/types'
+import type { Findable, Mask, MaskLook } from '@shared/types'
 import { MAX_MASKS } from '../gpu/shaders'
 import { commit } from '../store'
 import { Slider } from '../ui/Slider'
@@ -22,6 +22,7 @@ export interface Brush {
   erase: boolean
 }
 
+const FOUND = { subject: 'Subject', sky: 'Sky' }
 const NAMES = { linear: 'Gradient', radial: 'Circle', brush: 'Brush' }
 
 interface Props {
@@ -30,29 +31,39 @@ interface Props {
   tinted: boolean
   onSelect: (id: string | null) => void
   onAdd: (kind: Mask['kind']) => void
+  /** What is being looked for right now. */
+  finding: Findable | null
+  onFind: (what: Findable) => void
   onTint: (on: boolean) => void
   brush: Brush
   onBrush: (brush: Brush) => void
 }
 
-export function MaskPanel({ masks, selectedId, tinted, onSelect, onAdd, onTint, brush, onBrush }: Props) {
+export function MaskPanel({ masks, selectedId, tinted, onSelect, onAdd, finding, onFind, onTint, brush, onBrush }: Props) {
   const mask = masks.find(({ id }) => id === selectedId)
   const full = masks.length >= MAX_MASKS
   return (
     <div className="masks">
       <h2>Masks</h2>
-      <div className="row">
-        {(['brush', 'linear', 'radial'] as const).map((kind) => (
-          <button key={kind} disabled={full} title={`Add a ${NAMES[kind].toLowerCase()} mask`} onClick={() => onAdd(kind)}>
-            + {NAMES[kind]}
+      <div className="choices two">
+        {(['subject', 'sky'] as const).map((what) => (
+          <button key={what} disabled={full || finding !== null} title={`Find the ${what} and mask it`} onClick={() => onFind(what)}>
+            {finding === what ? 'Looking…' : `Select ${what}`}
           </button>
         ))}
       </div>
-      {masks.length === 0 && <p className="hint">A mask changes only part of the photo. Paint one with the brush, use a gradient for a sky, or a circle for a face.</p>}
+      <div className="choices">
+        {(['brush', 'linear', 'radial'] as const).map((kind) => (
+          <button key={kind} disabled={full} title={`Add a ${NAMES[kind].toLowerCase()} mask`} onClick={() => onAdd(kind)}>
+            {NAMES[kind]}
+          </button>
+        ))}
+      </div>
+      {masks.length === 0 && <p className="hint">A mask changes only part of the photo. Let the program find the subject or sky, or draw a mask yourself.</p>}
       {masks.map((item, index) => (
         <div key={item.id} className="row">
           <button className="plain" aria-pressed={item.id === selectedId} onClick={() => onSelect(item.id)}>
-            {index + 1}. {NAMES[item.kind]}
+            {index + 1}. {item.found ? FOUND[item.found] : NAMES[item.kind]}{item.invert && ', inverted'}
           </button>
           <button className="plain quiet" aria-label={`Delete mask ${index + 1}`} onClick={() => removeMask(item.id)}>
             Delete
@@ -95,7 +106,9 @@ export function MaskPanel({ masks, selectedId, tinted, onSelect, onAdd, onTint, 
               </div>
               <Slider label="Brush size" min={1} value={brush.size} onChange={(size) => onBrush({ ...brush, size })} onCommit={() => {}} />
               <Slider label="Softness" min={0} value={brush.softness} onChange={(softness) => onBrush({ ...brush, softness })} onCommit={() => {}} />
-              <p className="hint">Paint over the photo, then move the sliders below. Hold Space to move the photo.</p>
+              <p className="hint">
+                {mask.found ? 'Paint to add to the mask, or erase from it. Invert it to edit everything else.' : 'Paint over the photo, then move the sliders below.'} Hold Space to move the photo.
+              </p>
             </div>
           )}
           {mask.kind === 'radial' && (

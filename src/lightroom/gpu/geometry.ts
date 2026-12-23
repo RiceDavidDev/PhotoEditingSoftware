@@ -1,4 +1,5 @@
 import type { CropRect, DevelopSettings } from '@shared/types'
+import type { Optics } from '../lens/lens'
 
 type Geometry = DevelopSettings['geometry']
 
@@ -81,6 +82,8 @@ export interface Warp {
   fill: number
   /** Width and height divided by half the diagonal, so that a corner is at radius 1. */
   shape: [number, number]
+  /** What the lens did, or null to leave it alone. */
+  optics: Optics | null
 }
 
 /** Applies perspective and lens bend to a source position measured from the center. */
@@ -89,19 +92,24 @@ function bendPoint(warp: Omit<Warp, 'fill' | 'affine'>, x: number, y: number): [
   const px = x / away
   const py = y / away
   const r2 = (px * warp.shape[0]) ** 2 + (py * warp.shape[1]) ** 2
-  const scale = 1 + warp.bend * r2
+  let scale = 1 + warp.bend * r2
+  if (warp.optics) {
+    const r = Math.sqrt(r2) * scale
+    const [a, b, c, d, e] = warp.optics.bend as [number, number, number, number, number]
+    scale *= a + r * (b + r * (c + r * (d + r * e)))
+  }
   return [px * scale, py * scale]
 }
 
-export function warpFor(width: number, height: number, geometry: Geometry): Warp {
+export function warpFor(width: number, height: number, geometry: Geometry, optics: Optics | null = null): Warp {
   // Sliders describe the photo as shown, so turn them to match the original file.
   let tilt: [number, number] = [geometry.horizontal * 0.006, geometry.vertical * 0.006]
   for (let turn = 0; turn < geometry.rotate; turn++) tilt = [tilt[1], -tilt[0]]
   if (geometry.flip) tilt = [-tilt[0], tilt[1]]
   const half = Math.hypot(width, height) / 2
-  const partial = { tilt, bend: geometry.distortion * -0.002, shape: [width / half, height / half] as [number, number] }
+  const partial = { tilt, bend: geometry.distortion * -0.002, shape: [width / half, height / half] as [number, number], optics }
   const warp: Warp = { ...partial, affine: outputToSource(width, height, geometry), fill: 1 }
-  if (!geometry.distortion && !geometry.vertical && !geometry.horizontal) return warp
+  if (!optics && !geometry.distortion && !geometry.vertical && !geometry.horizontal) return warp
 
   // Find the largest view whose whole edge still lands inside the photo.
   const edge: [number, number][] = []

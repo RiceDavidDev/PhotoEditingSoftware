@@ -1,15 +1,23 @@
 import exifr from 'exifr'
 import LibRaw from 'libraw-wasm'
+import { extensionOf, HEIC_EXTENSIONS, IMAGE_EXTENSIONS, TIFF_EXTENSIONS } from '@shared/formats'
 import type { Photo } from '@shared/types'
+import { loadLenses } from '../lens/data'
+import { opticsOf, type Lens, type OpticsOf } from '../lens/lens'
+import type { Deep, MergeNote } from './deep'
+import type { FileReply, FileRequest } from './files.worker'
+import { readDetails, type Details } from './metadata'
 
 /**
  * A decoded photo, before any edits.
  * - bitmap: an ordinary 8-bit image (JPEG, PNG and so on).
  * - raw: 16-bit linear light, RGB, straight from the sensor data.
+ * - deep: TIFF, HEIC and merged photos. See deep.ts.
  */
 export type Source =
   | { kind: 'bitmap'; width: number; height: number; bitmap: ImageBitmap }
   | { kind: 'raw'; width: number; height: number; pixels: Uint16Array; baseGain: number }
+  | ({ kind: 'deep' } & Deep & MergeNote)
 
 /** Shooting details, shown beside the photo. Anything the file lacks is left out. */
 export interface ShotInfo {
@@ -18,11 +26,17 @@ export interface ShotInfo {
   shutter?: number
   aperture?: number
   focalLength?: number
+  lens?: string
 }
 
 export interface Decoded {
   source: Source
   info: ShotInfo
+  /** Every camera detail the file holds, for exports. */
+  details: Details
+  /** The lens it was taken with, if known, and how to correct for it. */
+  lens: Lens | null
+  optics: OpticsOf
 }
 
 const LINEAR_SETTINGS = {
@@ -74,7 +88,7 @@ function baseGainFrom(preview: ImageBitmap | null, pixels: Uint16Array): number 
   return Math.min(6, Math.max(1, target / actual))
 }
 
-async function decodeRaw(bytes: Uint8Array<ArrayBuffer>, halfSize: boolean): Promise<Decoded> {
+async function decodeRaw(bytes: Uint8Array<ArrayBuffer>, halfSize: boolean): Promise<Omit<Decoded, 'details' | 'lens' | 'optics'>> {
   const raw = new LibRaw()
   try {
     // The decoder takes ownership of the bytes it is given, so pass a copy.
@@ -86,7 +100,7 @@ async function decodeRaw(bytes: Uint8Array<ArrayBuffer>, halfSize: boolean): Pro
     }
     const baseGain = baseGainFrom(preview, image.data)
     preview?.close()
-    const meta = await raw.metadata()
+    const meta = await raw.metadata(true)
     return {
       source: { kind: 'raw', width: image.width, height: image.height, pixels: image.data, baseGain },
       info: {
@@ -94,7 +108,8 @@ async function decodeRaw(bytes: Uint8Array<ArrayBuffer>, halfSize: boolean): Pro
         iso: meta?.iso_speed || undefined,
         shutter: meta?.shutter || undefined,
         aperture: meta?.aperture || undefined,
-        focalLength: meta?.focal_len || undefined
+        focalLength: meta?.focal_len || undefined,
+        lens: meta?.lens?.Lens || meta?.lens?.makernotes.Lens || undefined
       }
     }
   } finally {
@@ -102,18 +117,46 @@ async function decodeRaw(bytes: Uint8Array<ArrayBuffer>, halfSize: boolean): Pro
   }
 }
 
-async function readInfo(bytes: Uint8Array<ArrayBuffer>): Promise<ShotInfo> {
-  const tags = await exifr
-    .parse(bytes, ['Make', 'Model', 'ISO', 'ExposureTime', 'FNumber', 'FocalLength'])
-    .catch(() => undefined) // plenty of images carry no shooting details
-  if (!tags) return {}
+const number = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
+
+function infoFrom(details: Details): ShotInfo {
+  const [make, model] = [details['Make'], details['Model']].map((name) => (name ? String(name) : ''))
   return {
-    camera: [tags.Make, tags.Model].filter(Boolean).join(' ') || undefined,
-    iso: tags.ISO,
-    shutter: tags.ExposureTime,
-    aperture: tags.FNumber,
-    focalLength: tags.FocalLength
+    // Many models already begin with the maker's name.
+    camera: (model!.toLowerCase().startsWith(make!.toLowerCase().split(' ')[0]!) ? model : `${make} ${model}`)?.trim() || undefined,
+    iso: number(details['ISO']),
+    shutter: number(details['ExposureTime']),
+    aperture: number(details['FNumber']),
+    focalLength: number(details['FocalLength']),
+    lens: typeof details['LensModel'] === 'string' ? details['LensModel'] : undefined
   }
+}
+
+let worker: Worker | null = null
+let queue: Promise<unknown> = Promise.resolve()
+/** Opens a TIFF or HEIC in the worker, one at a time. */
+function decodeFile(bytes: Uint8Array<ArrayBuffer>, kind: FileRequest['kind'], maxSize: number): Promise<Exclude<FileReply, { error: string }>> {
+  const job = queue.then(async () => {
+    worker ??= new Worker(new URL('./files.worker.ts', import.meta.url), { type: 'module' })
+    const running = worker
+    const reply = await new Promise<FileReply>((resolve) => {
+      running.onmessage = (event: MessageEvent<FileReply>) => resolve(event.data)
+      running.onerror = (event) => {
+        worker = null
+        resolve({ error: event.message })
+      }
+      running.postMessage({ bytes, kind, maxSize } satisfies FileRequest)
+    })
+    if ('error' in reply) throw new Error(reply.error)
+    return reply
+  })
+  queue = job.catch(() => {})
+  return job
+}
+
+async function lensFor(details: Details): Promise<Pick<Decoded, 'lens' | 'optics'>> {
+  const { found, optics } = opticsOf(await loadLenses(), details)
+  return { lens: found, optics }
 }
 
 /** Reads and decodes a photo. Pass maxSize to fit what the graphics card can hold. */
@@ -121,9 +164,17 @@ export async function decodePhoto(photo: Photo, maxSize: number): Promise<Decode
   const bytes = await window.api.library.readPhoto(photo.id)
   if (photo.isRaw) {
     const full = await decodeRaw(bytes, false)
-    return Math.max(full.source.width, full.source.height) > maxSize ? decodeRaw(bytes, true) : full
+    const decoded = Math.max(full.source.width, full.source.height) > maxSize ? await decodeRaw(bytes, true) : full
+    const details = await readDetails(bytes, decoded.info)
+    return { ...decoded, info: { ...infoFrom(details), ...decoded.info }, details, ...(await lensFor(details)) }
   }
-  const info = await readInfo(bytes)
+  const details = await readDetails(bytes)
+  const extension = extensionOf(photo.name)
+  if (TIFF_EXTENSIONS.includes(extension) || HEIC_EXTENSIONS.includes(extension)) {
+    const { picture, note } = await decodeFile(bytes, TIFF_EXTENSIONS.includes(extension) ? 'tiff' : 'heic', maxSize)
+    const source: Source = { kind: 'deep', ...picture, gain: note?.gain ?? 1, contrast: note?.contrast ?? 0 }
+    return { source, info: infoFrom(details), details, ...(await lensFor(details)) }
+  }
   let bitmap = await createImageBitmap(new Blob([bytes]), { imageOrientation: 'from-image', premultiplyAlpha: 'none' })
   const scale = maxSize / Math.max(bitmap.width, bitmap.height)
   if (scale < 1) {
@@ -135,7 +186,7 @@ export async function decodePhoto(photo: Photo, maxSize: number): Promise<Decode
     })
     large.close()
   }
-  return { source: { kind: 'bitmap', width: bitmap.width, height: bitmap.height, bitmap }, info }
+  return { source: { kind: 'bitmap', width: bitmap.width, height: bitmap.height, bitmap }, info: infoFrom(details), details, ...(await lensFor(details)) }
 }
 
 /** Quarter turns for the orientation codes LibRaw reports. */
@@ -154,6 +205,7 @@ async function turn(bitmap: ImageBitmap, turns: number): Promise<ImageBitmap> {
 
 /** The quickest picture of a photo: a RAW file's embedded preview, or the file itself. */
 export async function decodePreview(photo: Photo): Promise<ImageBitmap | null> {
+  if (!photo.isRaw && !IMAGE_EXTENSIONS.includes(extensionOf(photo.name))) return null
   const bytes = await window.api.library.readPhoto(photo.id)
   if (!photo.isRaw) return createImageBitmap(new Blob([bytes]), { imageOrientation: 'from-image' })
   const raw = new LibRaw()

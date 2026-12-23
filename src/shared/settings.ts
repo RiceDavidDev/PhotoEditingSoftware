@@ -44,6 +44,7 @@ export function defaultSettings(): DevelopSettings {
       horizontal: 0,
       crop: { x: 0, y: 0, w: 1, h: 1 }
     },
+    lens: { on: false, name: '' },
     masks: [],
     spots: []
   }
@@ -68,11 +69,11 @@ export const neutralLook = (): MaskLook => ({
 
 /**
  * Presets and copied settings carry the look of a photo, but not what only fits
- * that one picture: its crop, masks and healed spots.
+ * that one picture: its crop, masks and healed spots. The lens correction comes along, but each photo uses its own lens.
  */
 export function lookOnly(settings: DevelopSettings): Partial<DevelopSettings> {
-  const { geometry: _geometry, masks: _masks, spots: _spots, ...look } = structuredClone(settings)
-  return look
+  const { geometry: _geometry, masks: _masks, spots: _spots, lens, ...look } = structuredClone(settings)
+  return { ...look, lens: { on: lens.on, name: '' } }
 }
 
 /** Compares two recipes, whatever order their entries were saved in. */

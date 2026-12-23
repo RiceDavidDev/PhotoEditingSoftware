@@ -1,5 +1,5 @@
 import { neutralLook } from '@shared/settings'
-import type { DevelopSettings, Mask, Stroke } from '@shared/types'
+import type { DevelopSettings, Findable, Mask, Stroke } from '@shared/types'
 import { toSource, type Warp } from '../gpu/geometry'
 import { adjust, edit } from '../store'
 
@@ -32,5 +32,12 @@ export function addMask(kind: Mask['kind'], warp: Warp, width: number, height: n
   const [x2, y2] = kind === 'linear' ? toSource(warp, 0.5, 0.6) : [radius / width, radius / height]
   const mask: Mask = { id: crypto.randomUUID(), kind, x, y, x2, y2, feather: 60, invert: false, look: neutralLook(), ...(kind === 'brush' ? { strokes: [] } : {}) }
   edit((settings: DevelopSettings) => ({ ...settings, masks: [...settings.masks, mask] }))
+  return mask.id
+}
+
+/** Adds a mask over something the program found. It can be painted on like any other brush mask. */
+export function addFound(found: Findable, area: string): string {
+  const mask: Mask = { id: crypto.randomUUID(), kind: 'brush', x: 0, y: 0, x2: 0, y2: 0, feather: 0, invert: false, look: neutralLook(), strokes: [], found, area }
+  edit((settings) => ({ ...settings, masks: [...settings.masks, mask] }), `Mask the ${found}`)
   return mask.id
 }

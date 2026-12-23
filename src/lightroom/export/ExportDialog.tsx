@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { encodeImage, renderPhoto, type ExportFormat } from '../image/render'
+import { buildExif, embedExif, type Keep } from '../image/metadata'
+import { encodeImage, renderWithDetails, type ExportFormat } from '../image/render'
 import { complain, useStore } from '../store'
 
 const EXTENSION: Record<ExportFormat, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
@@ -13,6 +14,7 @@ export function ExportDialog() {
   const [quality, setQuality] = useState(90)
   const [longEdge, setLongEdge] = useState('')
   const [suffix, setSuffix] = useState('')
+  const [keep, setKeep] = useState<Keep>('no-location')
   const [progress, setProgress] = useState<Progress>(null)
   const cancelled = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -34,9 +36,14 @@ export function ExportDialog() {
     for (const photo of batch) {
       if (cancelled.current) break
       try {
-        const image = await renderPhoto(photo, Number(longEdge) > 0 ? Number(longEdge) : Infinity)
-        const name = `${photo.name.replace(/\.[^.]+$/, '')}${suffix}.${EXTENSION[format]}`
-        await window.api.export.writeFile(name, await encodeImage(image, format, quality / 100))
+        const { image, details } = await renderWithDetails(photo, Number(longEdge) > 0 ? Number(longEdge) : Infinity)
+        const version = photo.version ? ` v${photo.version}` : ''
+        const name = `${photo.name.replace(/\.[^.]+$/, '')}${version}${suffix}.${EXTENSION[format]}`
+        let bytes = await encodeImage(image, format, quality / 100)
+        if (keep !== 'none') {
+          bytes = embedExif(bytes, format, buildExif(details, keep, image.width, image.height, photo.keywords), image.width, image.height)
+        }
+        await window.api.export.writeFile(name, bytes)
         state.done++
       } catch {
         // One bad file shouldn't stop the rest; it is listed at the end.
@@ -100,6 +107,14 @@ export function ExportDialog() {
           <label>
             Add to file name
             <input value={suffix} placeholder="Nothing" pattern={'[^\\\\\\/:*?"<>\\|]*'} title="Leave out \ / : * ? &quot; < > |" onChange={(event) => setSuffix(event.target.value)} />
+          </label>
+          <label>
+            Camera details
+            <select value={keep} onChange={(event) => setKeep(event.target.value as Keep)}>
+              <option value="no-location">All but location</option>
+              <option value="all">All</option>
+              <option value="none">None</option>
+            </select>
           </label>
           <div className="actions">
             <button type="button" onClick={close}>

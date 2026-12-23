@@ -1,14 +1,17 @@
-import { memo, useMemo, useState, type MouseEvent } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { isDefault } from '@shared/settings'
 import type { Photo } from '@shared/types'
 import { PresetList } from '../develop/PresetList'
-import { addFolder, clearFiles, complain, copyLook, ONE_BY_ONE, open, pasteLook, removeFolder, useStore, visiblePhotos, type Filter } from '../store'
+import { addFolder, choose, clearFiles, complain, copyLook, ONE_BY_ONE, open, pasteLook, removeFolder, takeFromAlbum, useStore, visiblePhotos, type Filter } from '../store'
 import { RatingControls } from '../ui/Rating'
+import { Tabs } from '../ui/Tabs'
+import { AlbumList } from './AlbumList'
+import { InfoPanel } from './InfoPanel'
 import { useThumb } from './thumbs'
 
 const baseName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 
-const Tile = memo(function Tile({ photo, selected, onPick }: { photo: Photo; selected: boolean; onPick: (id: string, event: MouseEvent) => void }) {
+const Tile = memo(function Tile({ photo, selected }: { photo: Photo; selected: boolean }) {
   const { ref, url } = useThumb(photo)
   return (
     <button
@@ -16,7 +19,7 @@ const Tile = memo(function Tile({ photo, selected, onPick }: { photo: Photo; sel
       className={`tile ${photo.flag ?? ''}`}
       aria-pressed={selected}
       title={photo.path}
-      onClick={(event) => onPick(photo.id, event)}
+      onClick={(event) => choose(photo.id, event)}
       onDoubleClick={() => open(photo.id, 'develop')}
     >
       <span className="tile-image">
@@ -24,6 +27,7 @@ const Tile = memo(function Tile({ photo, selected, onPick }: { photo: Photo; sel
       </span>
       <span className="tile-name">
         {photo.name}
+        {photo.version && <small>v{photo.version}</small>}
         {!isDefault(photo.settings) && <small>Edited</small>}
       </span>
       <span className="tile-stars">
@@ -35,31 +39,13 @@ const Tile = memo(function Tile({ photo, selected, onPick }: { photo: Photo; sel
 })
 
 export function LibraryView() {
-  const { folders, files, photos, filter, selected, activeId, copied, ready } = useStore()
+  const { folders, files, photos, albums, filter, selected, activeId, copied, ready } = useStore()
+  const [tab, setTab] = useState<'folders' | 'albums' | 'presets'>('folders')
   const [size, setSize] = useState(190)
-  const list = useMemo(() => visiblePhotos(photos, filter), [photos, filter])
+  const list = useMemo(() => visiblePhotos(photos, filter), [photos, filter, albums])
   const chosen = useMemo(() => new Set(selected), [selected])
   const setFilter = (change: Partial<Filter>) => useStore.setState({ filter: { ...filter, ...change } })
 
-  const pick = useMemo(
-    () => (id: string, event: MouseEvent) => {
-      const state = useStore.getState()
-      const ids = visiblePhotos(state.photos, state.filter).map((photo) => photo.id)
-      const from = state.activeId ? ids.indexOf(state.activeId) : -1
-      if (event.shiftKey && from >= 0) {
-        const to = ids.indexOf(id)
-        useStore.setState({ selected: ids.slice(Math.min(from, to), Math.max(from, to) + 1) })
-      } else if (event.ctrlKey || event.metaKey) {
-        const on = state.selected.includes(id)
-        useStore.setState({ selected: on ? state.selected.filter((other) => other !== id) : [...state.selected, id] })
-        if (!on) open(id)
-      } else {
-        useStore.setState({ selected: [id] })
-        open(id)
-      }
-    },
-    []
-  )
   const active = photos.find((photo) => photo.id === activeId)
 
   if (!ready) return <p className="empty">Loading your library…</p>
@@ -67,7 +53,7 @@ export function LibraryView() {
     return (
       <div className="empty">
         <h1>Drop photos or a folder here to begin</h1>
-        <p>Your files stay where they are and are never changed. JPEG, PNG, WebP, AVIF and most camera RAW files work.</p>
+        <p>Your files stay where they are and are never changed. JPEG, PNG, TIFF, HEIC, WebP, AVIF and most camera RAW files work.</p>
         <button className="primary" onClick={() => void addFolder().catch(complain)}>
           Add folder
         </button>
@@ -77,39 +63,49 @@ export function LibraryView() {
   return (
     <div className="library">
       <aside className="left">
-        <h2>Folders</h2>
-        <div className="row">
-          <button className="plain" aria-pressed={!filter.folder} onClick={() => setFilter({ folder: null })}>
-            All photos
-          </button>
-          <span className="count">{photos.length}</span>
-        </div>
-        {folders.map((folder) => (
-          <div key={folder} className="row">
-            <button className="plain" title={folder} aria-pressed={filter.folder === folder} onClick={() => setFilter({ folder })}>
-              {baseName(folder)}
-            </button>
-            <button className="plain quiet" title="Take this folder out of the library. The files stay." onClick={() => void removeFolder(folder).catch(complain)}>
-              Remove
-            </button>
-          </div>
-        ))}
-        {files.length > 0 && (
-          <div className="row">
-            <button className="plain" aria-pressed={filter.folder === ONE_BY_ONE} onClick={() => setFilter({ folder: ONE_BY_ONE })}>
-              Single photos
-            </button>
-            <button className="plain quiet" title="Take these photos out of the library. The files stay." onClick={() => void clearFiles().catch(complain)}>
-              Remove
-            </button>
-          </div>
+        <Tabs label="Library" tabs={[['folders', 'Folders'], ['albums', 'Albums'], ['presets', 'Presets']]} value={tab} onChange={setTab} />
+        {tab === 'albums' && <AlbumList />}
+        {tab === 'presets' && (
+          <>
+            <PresetList />
+            <p className="hint">Presets apply to every selected photo.</p>
+          </>
         )}
-        <button onClick={() => void addFolder().catch(complain)}>Add folder</button>
-        <PresetList />
-        <p className="hint">Presets apply to every selected photo.</p>
+        {tab === 'folders' && (
+          <>
+            <div className="row">
+              <button className="plain" aria-pressed={!filter.folder && !filter.album} onClick={() => setFilter({ folder: null, album: null })}>
+                All photos
+              </button>
+              <span className="count">{photos.length}</span>
+            </div>
+            {folders.map((folder) => (
+              <div key={folder} className="row">
+                <button className="plain" title={folder} aria-pressed={filter.folder === folder} onClick={() => setFilter({ folder, album: null })}>
+                  {baseName(folder)}
+                </button>
+                <button className="plain quiet" title="Take this folder out of the library. The files stay." onClick={() => void removeFolder(folder).catch(complain)}>
+                  Remove
+                </button>
+              </div>
+            ))}
+            {files.length > 0 && (
+              <div className="row">
+                <button className="plain" aria-pressed={filter.folder === ONE_BY_ONE} onClick={() => setFilter({ folder: ONE_BY_ONE, album: null })}>
+                  Single photos
+                </button>
+                <button className="plain quiet" title="Take these photos out of the library. The files stay." onClick={() => void clearFiles().catch(complain)}>
+                  Remove
+                </button>
+              </div>
+            )}
+            <button onClick={() => void addFolder().catch(complain)}>Add folder</button>
+          </>
+        )}
       </aside>
       <main>
         <div className="toolbar">
+          <input type="search" className="search" aria-label="Search" placeholder="Search names, folders and keywords" value={filter.search} onChange={(event) => setFilter({ search: event.target.value })} />
           <label>
             Rating{' '}
             <select value={filter.minRating} onChange={(event) => setFilter({ minRating: Number(event.target.value) })}>
@@ -137,14 +133,29 @@ export function LibraryView() {
         </div>
         <div className="grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${size}px, 1fr))` }}>
           {list.map((photo) => (
-            <Tile key={photo.id} photo={photo} selected={chosen.has(photo.id)} onPick={pick} />
+            <Tile key={photo.id} photo={photo} selected={chosen.has(photo.id)} />
           ))}
-          {list.length === 0 && <p className="empty">{photos.length ? 'No photos match this filter.' : 'No photos were found in these folders.'}</p>}
+          {list.length === 0 && <p className="empty">{photos.length ? filter.album && !filter.search ? 'This album is empty. Select photos, then use “Add selected” beside the album.' : 'No photos match this filter.' : 'No photos were found in these folders.'}</p>}
         </div>
         <div className="toolbar">
           <span>{selected.length} selected</span>
           {active && selected.length > 0 && <RatingControls rating={active.rating} flagged={active.flag} />}
           <span className="push" />
+          {filter.album && (
+            <button disabled={!selected.length} onClick={() => takeFromAlbum(filter.album!)}>
+              Remove from album
+            </button>
+          )}
+          {selected.length > 1 && (
+            <>
+              <button disabled={selected.length > 9} title={selected.length > 9 ? 'HDR takes up to 9 photos.' : 'Merge light and dark photos of the same view'} onClick={() => useStore.setState({ merging: 'hdr' })}>
+                Merge to HDR
+              </button>
+              <button disabled={selected.length > 24} title={selected.length > 24 ? 'A panorama takes up to 24 photos.' : 'Join photos that overlap'} onClick={() => useStore.setState({ merging: 'panorama' })}>
+                Make panorama
+              </button>
+            </>
+          )}
           <button disabled={!active} onClick={copyLook}>
             Copy settings
           </button>
@@ -156,6 +167,7 @@ export function LibraryView() {
           </button>
         </div>
       </main>
+      <InfoPanel />
     </div>
   )
 }

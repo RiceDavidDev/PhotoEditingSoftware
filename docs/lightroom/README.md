@@ -8,7 +8,10 @@ and so on. The graphics card replays that recipe each time the photo is drawn.
 
 That one idea explains most of the program:
 
-- **Undo** (`src/lightroom/store.ts`) is a list of earlier recipes.
+- **History** (`src/lightroom/history.ts`) is a list of earlier recipes. Undo steps
+  back through it. It is saved in the `history` folder beside the catalog.
+- **Editing photos together** compares the recipe before and after your change, and
+  makes the same change to the other recipes.
 - **Presets** and **Copy settings** hand one photo's recipe to another, minus the crop.
 - **Export** replays the recipe at full size and saves the result as a new file.
 
@@ -36,6 +39,13 @@ why RAW highlights and shadows can be pulled back.
 
 RAW data looks dark at first. The program compares it with the preview the
 camera stored in the same file and brightens it to match.
+
+**TIFF and HEIC** are formats the browser engine can't open, so `image/files.worker.ts`
+does it: utif2 unpacks TIFF, and libheif unpacks the HEIC files that iPhones make.
+Both can carry a **color profile**, which says what the numbers mean. The reddest red
+an iPhone can store is redder than a JPEG's, so skipping the profile would make its
+photos look dull. `image/icc.ts` reads the profile and converts. Photos with 16 bits
+keep all of their extra tones (`image/deep.ts`).
 
 ## 4. Drawing with the graphics card (`gpu/`)
 
@@ -90,6 +100,15 @@ there toward black. Finished strokes are kept in a cached picture, so while you
 paint only the newest stroke is redrawn. The code is in `develop/PaintLayer.tsx`
 and `paint()` in `gpu/renderer.ts`.
 
+**Select subject and Select sky.** Two small neural networks in `ai/models/` do the
+looking. A neural network is a long chain of sums whose numbers were tuned on
+thousands of labeled photos. Both run on your computer, in a worker
+(`ai/find.worker.ts`), so no photo is sent anywhere. Their answer is coarse, about
+320 or 129 pixels across, so `ai/guided.ts` snaps it to the edges in your photo.
+The result is saved as a small picture in the `areas` folder beside the catalog,
+and becomes the starting point of a painted mask. That is why you can add to it or
+erase from it with the brush.
+
 ### Healing
 
 Each healed spot stores the path you painted, its size, and how far away its
@@ -107,6 +126,47 @@ replacement comes from. Healing happens in three steps:
 This runs on the photo in memory, before any other setting, so masks, noise
 reduction, and curves all work on the healed photo. Your file is never changed.
 
+### Lens correction (`lens/`)
+
+Every lens bends straight lines a little, darkens the corners, and spreads red and
+blue slightly apart. `lenses.data.json` holds measurements for about 1,300 lenses,
+from the free Lensfun project. `matchLens()` reads the lens name the camera wrote
+in the file and finds it in the list, and `opticsFor()` picks the numbers for the
+zoom and aperture you used. The shader then does the opposite of what the lens did:
+`toSource()` straightens, `lensLight()` brightens the corners, and `fetch()` lines
+the colors up again. It is off until you tick it, because many cameras already
+correct their JPEGs.
+
+### Merging photos (`merge/`)
+
+Select photos in the library, then press **Merge to HDR** or **Make panorama**. The
+result is saved as a new TIFF where you choose, and it can be edited like a RAW file.
+All of the work happens in `merge/merge.worker.ts`, so the window doesn't freeze.
+
+**Lining up** (`align.ts`) comes first for both. It finds corners in each photo and gives
+each one a fingerprint: 256 answers to "is this point brighter than that one?".
+Corners with nearly the same fingerprint are probably the same spot. Some matches are
+wrong, so it guesses a movement from four matches at a time and keeps the guess that
+most others agree with.
+
+**HDR** (`hdr.ts`) is for one view taken at different brightnesses. Dividing a photo by how
+much light it let in puts them all on one scale. Each pixel is then an average that
+trusts brighter photos more, because they have less noise, and ignores any that
+turned white. Where something moved, the photos disagree, so only the middle photo is
+used there. RAW files give the best result. JPEGs work too, but the program has to
+work out how the camera changed the tones.
+
+**Panorama** (`cameras.ts` and `panorama.ts`) is for overlapping photos taken while turning.
+It works out which way the camera pointed for each photo, and how far it was zoomed
+in. A wide view has to be flattened, like a map of the world: *Flat* keeps lines
+straight, *Cylinder* suits a wide sweep, and *Sphere* suits very tall views. Borders
+between photos are led through places where the photos agree, so a person who walked
+by isn't cut in half. Then broad tones are blended over a wide area and fine detail
+over a narrow one, which hides the join without blurring it.
+
+A panorama can have at most 64 megapixels. If your graphics card can't hold one that
+wide, it opens a little smaller, and the file keeps its full size.
+
 ### Auto and the white balance picker
 
 Both are in `develop/auto.ts`. **Auto** draws a tiny copy of the photo, looks at
@@ -121,10 +181,38 @@ the spot you clicked gray.
 | `library/` | Grid, folders, filters and thumbnails |
 | `develop/` | The editing screen: sliders, curve, wheels, crop, histogram |
 | `export/` | The export window |
+| `merge/` | HDR and panorama merging, and its window |
 | `ui/` | Parts used in several places |
 
 `adjust()` in `store.ts` changes the recipe while you drag. `commit()` runs when
 you let go, and makes the whole drag one undo step.
+
+Tools live in tabs. `TOOLS` in `develop/DevelopView.tsx` lists the main ones (Edit,
+Crop, Heal, Masks), and each has its own panel file. `TABS` in `develop/Panels.tsx`
+lists the groups inside Edit.
+
+### Editing many photos at once
+
+In Develop, hold Ctrl or Shift and click photos in the strip at the bottom. Then
+either tick "Edit all selected photos together", so each slider you move is set on
+all of them, or press "Match them to this photo" to give them the whole look. In
+the library, presets and Paste settings already reach the whole selection. Undo
+takes the change back on every photo.
+
+### Albums, keywords and versions
+
+All three live in the catalog, and none of them touches your files. An album is a
+list of photo ids. Keywords are part of each photo's record, and search looks
+through them along with the file's path. A version is a second record for the same
+file: photos are filed under their path, and extra versions under the path plus a
+number.
+
+### Camera details in exports (`image/metadata.ts`)
+
+Drawing a photo gives plain pixels, so the shutter speed, date, and lens have to
+be copied over. They live in a small table inside the file, called EXIF.
+`buildExif()` writes that table, and `embedExif()` puts it in the right place for
+a JPEG, PNG, or WebP. Location is left out unless you choose "All".
 
 ## 6. Try it: add a slider
 
@@ -133,7 +221,7 @@ A good first change is a "Fade" slider that lifts the blacks:
 1. Add `fade: number` to `DevelopSettings` in `shared/types.ts`, and `fade: 0` in `shared/settings.ts`.
 2. In `gpu/shaders.ts`, add `uniform float uFade;` and, after step 6, `c = mix(c, 0.15 + c * 0.85, uFade);`.
 3. In `gpu/renderer.ts`, add `['uFade', settings.fade]` to `amounts`.
-4. In `develop/Panels.tsx`, add `{basic('fade', 'Fade', { min: 0 })}` to a section.
+4. In `develop/Panels.tsx`, add `{basic('fade', 'Fade', { min: 0 })}` to a tab.
 
 Presets, undo, copy and export pick it up without any more code. Photos you
 already edited get the default from step 1.
@@ -146,7 +234,8 @@ already edited get the default from step 1.
 | Left, Right | Previous, next photo |
 | 0 to 5 | Rating |
 | P, X, U | Pick, reject, clear flag |
-| R, M, H | Crop, masks, heal |
+| E, R, H, M | Edit, crop, heal, masks |
+| Ctrl or Shift + click | Select several photos |
 | [ and ] | Smaller or bigger brush |
 | Alt while painting a mask | Erase instead |
 | Space while painting | Move the photo |
@@ -157,6 +246,7 @@ already edited get the default from step 1.
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste settings |
 | Ctrl+E | Export |
+| Ctrl+F | Search the library |
 
 Drag the histogram at the top right to adjust tones. Each part is labeled with
 the slider it moves: Blacks on the left,
@@ -169,7 +259,19 @@ between fitted and close up. Double-click a slider's name to reset it.
 
 ## What it doesn't do yet
 
-- Masks found by subject, such as "select sky" or "select person".
-- Automatic lens corrections. The Lens and perspective sliders are set by hand.
-- TIFF and HEIC files.
-- Exports don't keep camera details such as shutter speed.
+- Export to TIFF. Exports are JPEG, PNG or WebP.
+- Join the two ends of a full 360 degree panorama without a visible edge.
+- Merge several HDR sets into one panorama in a single step. Merge each set first,
+  then join the results.
+
+## Other people's work in here
+
+| Part | Used for | License |
+| --- | --- | --- |
+| LibRaw | RAW files | LGPL 2.1 or CDDL 1.0 |
+| libheif, with libde265 | HEIC files | LGPL 3.0 |
+| utif2 | TIFF files | MIT |
+| Lensfun database | Lens correction | CC BY-SA 3.0 |
+| ONNX Runtime | Running the subject and sky models | MIT |
+
+The models are described in `src/lightroom/ai/models/README.md`.

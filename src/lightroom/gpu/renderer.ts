@@ -1,7 +1,9 @@
 import { defaultSettings } from '@shared/settings'
 import { MIXER_BANDS, type DevelopSettings, type Mask, type Spot, type Stroke } from '@shared/types'
+import { areaOf } from '../ai/areas'
 import type { Source } from '../image/decode'
 import { wheelTint, whiteBalanceMatrix } from './color'
+import type { OpticsOf } from '../lens/lens'
 import { bakeCurves, LUT_SIZE } from './curve'
 import { outputSize, warpFor } from './geometry'
 import { createContext, createTarget, createTexture, deleteTarget, Program, type Target } from './gl'
@@ -67,6 +69,9 @@ export class DevelopRenderer {
   private width = 0
   private height = 0
   private baseGain = 1
+  /** The most light a pixel of this photo can hold, where 1 is white. */
+  private brightest = 1
+  private optics: OpticsOf = () => null
   private baseContrast = 0
   /** Typical noise in the photo that is loaded, measured once. */
   private noise = 0.004
@@ -99,9 +104,10 @@ export class DevelopRenderer {
   }
 
   /** Copies a decoded photo to the graphics card. The source can be freed afterwards. */
-  load(source: Source): void {
+  load(source: Source, optics: OpticsOf = () => null): void {
     const { gl } = this
     this.unload()
+    this.optics = optics
     this.width = source.width
     this.height = source.height
     const photo = createTexture(gl, gl.LINEAR_MIPMAP_LINEAR)
@@ -109,13 +115,18 @@ export class DevelopRenderer {
     const levels = Math.floor(Math.log2(Math.max(source.width, source.height))) + 1
     if (source.kind === 'bitmap') {
       this.baseGain = 1
+      this.brightest = 1
       this.baseContrast = 0
       // This format makes the GPU convert sRGB to linear light on every read.
       gl.texStorage2D(gl.TEXTURE_2D, levels, gl.SRGB8_ALPHA8, source.width, source.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source.bitmap)
     } else {
-      this.baseGain = source.baseGain
-      this.baseContrast = 0.4
+      const deep = source.kind === 'deep'
+      this.baseGain = deep ? source.gain : source.baseGain
+      this.brightest = deep ? source.scale : 1
+      this.baseContrast = deep ? source.contrast : 0.4
+      const light = (value: number): number => (deep ? (value / 65535) ** 2 * source.scale : value / 65535)
+      const table = Float32Array.from({ length: 65536 }, (_, value) => light(value))
       gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, source.width, source.height)
       // Upload in strips so a large RAW file doesn't need a second full-size copy.
       const rows = 256
@@ -124,9 +135,9 @@ export class DevelopRenderer {
         const count = Math.min(rows, source.height - y)
         let from = y * source.width * 3
         for (let to = 0; to < source.width * count * 4; to += 4, from += 3) {
-          strip[to] = source.pixels[from]! / 65535
-          strip[to + 1] = source.pixels[from + 1]! / 65535
-          strip[to + 2] = source.pixels[from + 2]! / 65535
+          strip[to] = table[source.pixels[from]!]!
+          strip[to + 1] = table[source.pixels[from + 1]!]!
+          strip[to + 2] = table[source.pixels[from + 2]!]!
         }
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, source.width, count, gl.RGBA, gl.FLOAT, strip)
       }
@@ -196,7 +207,14 @@ export class DevelopRenderer {
   /** Tells a shader which part of the photo it is drawing. */
   private placePhoto(pass: Program, settings: DevelopSettings, width: number, height: number, view: Viewport): void {
     const { gl } = this
-    const warp = warpFor(this.width, this.height, settings.geometry)
+    const warp = warpFor(this.width, this.height, settings.geometry, this.optics(settings.lens))
+    gl.uniform1i(pass.at('uUseOptics'), Number(warp.optics !== null))
+    if (warp.optics) {
+      gl.uniform1fv(pass.at('uLensBend'), warp.optics.bend)
+      gl.uniform3fv(pass.at('uLensRed'), warp.optics.red)
+      gl.uniform3fv(pass.at('uLensBlue'), warp.optics.blue)
+      gl.uniform3fv(pass.at('uLensLight'), warp.optics.light)
+    }
     gl.uniform4f(pass.at('uView'), width / view.width, height / view.height, -view.x / view.width, -view.y / view.height)
     gl.uniform3fv(pass.at('uToSourceX'), warp.affine.slice(0, 3))
     gl.uniform3fv(pass.at('uToSourceY'), warp.affine.slice(3))
@@ -211,8 +229,8 @@ export class DevelopRenderer {
   /** Runs the first pass, or reuses the last one if nothing it depends on has changed. */
   private resolve(slot: string, settings: DevelopSettings, width: number, height: number, view: Viewport): Target {
     const { gl, resolvePass: pass } = this
-    const { geometry, denoise, denoiseColor } = settings
-    const key = JSON.stringify([this.revision, geometry, denoise, denoiseColor, width, height, view])
+    const { geometry, lens, denoise, denoiseColor } = settings
+    const key = JSON.stringify([this.revision, geometry, lens, denoise, denoiseColor, width, height, view])
     const kept = this.kept.get(slot)
     if (kept?.key === key) return kept.target
     const [w, h] = [width + PAD * 2, height + PAD * 2]
@@ -425,6 +443,26 @@ export class DevelopRenderer {
     gl.disable(gl.BLEND)
   }
 
+  /** What a painted mask looks like before any strokes: empty, or the area that was found for it. */
+  private startMask(mask: Mask, base: Target): void {
+    const { gl, copyPass: pass } = this
+    const area = mask.area ? areaOf(mask.area) : null
+    gl.bindFramebuffer(gl.FRAMEBUFFER, base.framebuffer)
+    gl.clearColor(0, 0, 0, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    if (!area) return
+    gl.activeTexture(gl.TEXTURE0)
+    const texture = createTexture(gl)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, area.width, area.height, 0, gl.RED, gl.UNSIGNED_BYTE, area.data)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    gl.viewport(0, 0, base.width, base.height)
+    pass.use()
+    gl.uniform1i(pass.at('uImage'), 0)
+    pass.draw()
+    gl.deleteTexture(texture)
+  }
+
   /** Makes sure a painted mask is up to date and returns its layer. */
   private paint(mask: Mask, inUse: Set<string>): number {
     const { gl } = this
@@ -453,8 +491,7 @@ export class DevelopRenderer {
       let layer = 0
       while (taken.has(layer)) layer++
       painted = { layer, base: createTarget(gl, width, height, gl.R8), baseStrokes: [], strokes: null }
-      gl.clearColor(0, 0, 0, 1)
-      gl.clear(gl.COLOR_BUFFER_BIT)
+      this.startMask(mask, painted.base)
       this.painted.set(mask.id, painted)
     }
     if (painted.strokes === strokes) return painted.layer
@@ -462,9 +499,7 @@ export class DevelopRenderer {
     const settled = strokes.slice(0, -1)
     if (painted.baseStrokes.length > settled.length || painted.baseStrokes.some((stroke, i) => stroke !== settled[i])) {
       painted.baseStrokes = []
-      gl.bindFramebuffer(gl.FRAMEBUFFER, painted.base.framebuffer)
-      gl.clearColor(0, 0, 0, 1)
-      gl.clear(gl.COLOR_BUFFER_BIT)
+      this.startMask(mask, painted.base)
     }
     for (const stroke of settled.slice(painted.baseStrokes.length)) this.paintStroke(stroke, painted.base.framebuffer)
     painted.baseStrokes = settled
@@ -498,7 +533,7 @@ export class DevelopRenderer {
     const { gl, developPass: pass } = this
     if (!this.photo || !this.blur) return
     this.heal(settings.spots)
-    const masks = settings.masks.slice(0, MAX_MASKS)
+    const masks = settings.masks.filter(({ area }) => !area || areaOf(area)).slice(0, MAX_MASKS)
     const ids = new Set(masks.map(({ id }) => id))
     const layers = masks.map((mask) => (mask.kind === 'brush' ? this.paint(mask, ids) : 0))
     const resolved = this.resolve(slot, settings, targetWidth, targetHeight, view)
@@ -534,6 +569,7 @@ export class DevelopRenderer {
     gl.uniform1f(pass.at('uBaseGain'), this.baseGain)
     gl.uniform1f(pass.at('uBaseContrast'), this.baseContrast)
     gl.uniform1f(pass.at('uGain'), gain)
+    gl.uniform1f(pass.at('uBrightest'), this.brightest)
     const amounts: [string, number][] = [
       ['uHighlights', settings.highlights],
       ['uShadows', settings.shadows],

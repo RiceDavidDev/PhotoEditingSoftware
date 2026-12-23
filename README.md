@@ -4,7 +4,7 @@ Two desktop programs that share one project:
 
 | Program | Open it with | What it does |
 | --- | --- | --- |
-| Lightroom side | `Start Lightroom side.bat` | Photo library, RAW files, light and color, curves, noise reduction, painted masks, healing, crop, presets, batch export |
+| Lightroom side | `Start Lightroom side.bat` | Photo library, RAW, TIFF and HEIC files, HDR and panorama merging, light and color, curves, noise reduction, subject and sky masks, healing, lens correction, crop, presets, batch export |
 | Photoshop side | `Start Photoshop side.bat` | Layers, masks, brushes, selections, blend modes |
 
 **Edit in layers** on the Lightroom side opens a finished copy of the photo in the Photoshop side.

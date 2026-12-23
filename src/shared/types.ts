@@ -47,6 +47,9 @@ export interface Stroke {
   erase: boolean
 }
 
+/** What the program can find in a photo by itself. */
+export type Findable = 'subject' | 'sky'
+
 /** A blemish, covered with a copy of a clean area nearby. */
 export interface Spot {
   id: string
@@ -77,6 +80,9 @@ export interface Mask {
   invert: boolean
   /** brush only, oldest first. */
   strokes?: Stroke[]
+  /** brush only: what the program found for it, and the id of the picture that shows where. */
+  found?: Findable
+  area?: string
   look: MaskLook
 }
 
@@ -132,8 +138,26 @@ export interface DevelopSettings {
     horizontal: number
     crop: CropRect
   }
+  /** Corrects what the lens did to the picture. An empty name means the lens the camera recorded. */
+  lens: { on: boolean; name: string }
   masks: Mask[]
   spots: Spot[]
+}
+
+/** One entry in a photo's edit history. */
+export interface Step {
+  label: string
+  /** When, in milliseconds. */
+  at: number
+  settings: DevelopSettings
+  /** Other photos that changed in the same step. Kept until another photo is opened. */
+  others?: Record<string, { before: DevelopSettings; after: DevelopSettings }>
+}
+
+export interface History {
+  steps: Step[]
+  /** The step the photo is at. Later ones have been undone. */
+  position: number
 }
 
 export type Flag = 'pick' | 'reject' | null
@@ -142,6 +166,7 @@ export type Flag = 'pick' | 'reject' | null
 export interface PhotoRecord {
   rating: number
   flag: Flag
+  keywords?: string[]
   /** Missing until the photo is first edited. */
   settings?: DevelopSettings
 }
@@ -151,6 +176,8 @@ export interface Photo extends PhotoRecord {
   path: string
   name: string
   isRaw: boolean
+  /** 2 and up for extra versions of the same file. Missing for the first. */
+  version?: number
   /** File modified time, in milliseconds. */
   modified: number
 }
@@ -161,12 +188,21 @@ export interface Preset {
   settings: Partial<DevelopSettings>
 }
 
+/** A named set of photos, from any folder. A photo can be in several. */
+export interface Album {
+  id: string
+  name: string
+  /** Photo ids. */
+  photos: string[]
+}
+
 export interface LibraryState {
   folders: string[]
   /** Photos added one by one instead of with their folder. */
   files: string[]
   photos: Photo[]
   presets: Preset[]
+  albums: Album[]
 }
 
 /** Available as window.api in the Lightroom side. */
@@ -177,13 +213,25 @@ export interface AppApi {
     addFolder(): Promise<LibraryState | null>
     /** Adds dropped folders and photos. Resolves with the ids of the photos that came in. */
     addDropped(files: File[]): Promise<{ library: LibraryState; added: string[] }>
+    /** Saves a merged photo where the person chooses, starting beside the photo "from". Null if cancelled. */
+    saveMerged(from: string, name: string, bytes: Uint8Array<ArrayBuffer>): Promise<{ library: LibraryState; id: string } | null>
     /** Forgets every photo that was added one by one. The files stay untouched. */
     clearFiles(): Promise<LibraryState>
     /** Forgets the folder. Its photos and their saved edits stay untouched. */
     removeFolder(folder: string): Promise<LibraryState>
     saveRecord(id: string, record: PhotoRecord): Promise<void>
     savePresets(presets: Preset[]): Promise<void>
+    saveAlbums(albums: Album[]): Promise<void>
+    /** Adds another version of a photo, starting with the same edits. The file itself isn't copied. */
+    addVersion(id: string): Promise<Photo>
+    removeVersion(id: string): Promise<void>
     readPhoto(id: string): Promise<Uint8Array<ArrayBuffer>>
+    /** Null until the photo is first edited. */
+    readHistory(id: string): Promise<History | null>
+    writeHistory(id: string, history: History): Promise<void>
+    /** Areas found for masks, as grayscale PNGs. */
+    readArea(id: string): Promise<Uint8Array<ArrayBuffer> | null>
+    writeArea(id: string, png: Uint8Array): Promise<void>
     readThumb(id: string): Promise<Uint8Array<ArrayBuffer> | null>
     writeThumb(id: string, jpeg: Uint8Array): Promise<void>
   }

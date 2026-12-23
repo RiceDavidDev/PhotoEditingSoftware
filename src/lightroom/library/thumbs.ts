@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import type { Photo } from '@shared/types'
+import { useStore } from '../store'
 import { encodeImage, makeThumb } from '../image/render'
 
 /** Thumbnail pictures by photo id. "failed" marks a file that couldn't be read. */
@@ -13,6 +14,11 @@ function put(id: string, jpeg: Uint8Array<ArrayBuffer> | null): void {
   const old = urls[id]
   if (old?.startsWith('blob:')) URL.revokeObjectURL(old)
   useThumbs.setState({ urls: { ...urls, [id]: jpeg ? URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' })) : 'failed' } })
+}
+
+export function forgetThumb(id: string): void {
+  const { [id]: _gone, ...urls } = useThumbs.getState().urls
+  useThumbs.setState({ urls })
 }
 
 async function build(photo: Photo): Promise<void> {
@@ -46,6 +52,27 @@ export async function refreshThumb(photo: Photo, pixels?: ImageData): Promise<vo
   const jpeg = await encodeImage(pixels, 'image/jpeg', 0.85)
   put(photo.id, jpeg)
   await window.api.library.writeThumb(photo.id, jpeg)
+}
+
+const stale = new Set<string>()
+let redrawTimer: ReturnType<typeof setTimeout> | undefined
+let redrawing = false
+/** Redraws thumbnails once editing pauses, so dragging a slider doesn't redraw 50 photos each time. */
+export function redrawLater(ids: string[]): void {
+  for (const id of ids) stale.add(id)
+  clearTimeout(redrawTimer)
+  redrawTimer = setTimeout(() => void redrawStale(), 1200)
+}
+async function redrawStale(): Promise<void> {
+  if (redrawing) return
+  redrawing = true
+  while (stale.size > 0) {
+    const [id] = stale
+    stale.delete(id!)
+    const photo = useStore.getState().photos.find((other) => other.id === id)
+    if (photo) await refreshThumb(photo).catch(() => {})
+  }
+  redrawing = false
 }
 
 /** Loads the thumbnail once the element scrolls near the screen. */

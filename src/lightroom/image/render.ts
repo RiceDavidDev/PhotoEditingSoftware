@@ -1,7 +1,9 @@
 import { fullSettings, isDefault } from '@shared/settings'
-import type { Photo } from '@shared/types'
+import type { DevelopSettings, Photo } from '@shared/types'
+import { loadAreas } from '../ai/areas'
 import { DevelopRenderer } from '../gpu/renderer'
-import { decodePhoto, decodePreview } from './decode'
+import { decodePhoto, decodePreview, type Source } from './decode'
+import type { Details } from './metadata'
 
 /**
  * Off-screen rendering for thumbnails, exports and the Photoshop side. One
@@ -10,16 +12,34 @@ import { decodePhoto, decodePreview } from './decode'
 let renderer: DevelopRenderer | null = null
 let queue: Promise<unknown> = Promise.resolve()
 
-export function renderPhoto(photo: Photo, longEdge = Infinity): Promise<ImageData> {
+export const renderPhoto = (photo: Photo, longEdge?: number): Promise<ImageData> => renderWithDetails(photo, longEdge).then(({ image }) => image)
+
+export function renderWithDetails(photo: Photo, longEdge = Infinity): Promise<{ image: ImageData; details: Details }> {
   const job = queue.then(async () => {
     renderer ??= new DevelopRenderer(new OffscreenCanvas(1, 1))
-    const { source } = await decodePhoto(photo, renderer.maxSize)
+    const { source, details, optics } = await decodePhoto(photo, renderer.maxSize)
     try {
-      renderer.load(source)
-      return renderer.renderPixels(fullSettings(photo.settings), longEdge)
+      await loadAreas(photo.settings?.masks ?? [])
+      renderer.load(source, optics)
+      return { image: renderer.renderPixels(fullSettings(photo.settings), longEdge), details }
     } finally {
       renderer.unload()
       if (source.kind === 'bitmap') source.bitmap.close()
+    }
+  })
+  queue = job.catch(() => {})
+  return job
+}
+
+/** Draws a photo that isn't in the library, such as the preview of a merge. */
+export function renderSource(source: Source, settings: DevelopSettings): Promise<ImageData> {
+  const job = queue.then(() => {
+    renderer ??= new DevelopRenderer(new OffscreenCanvas(1, 1))
+    try {
+      renderer.load(source)
+      return renderer.renderPixels(settings, Infinity)
+    } finally {
+      renderer.unload()
     }
   })
   queue = job.catch(() => {})

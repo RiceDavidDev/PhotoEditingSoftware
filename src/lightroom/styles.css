@@ -51,11 +51,18 @@ aside { background: var(--panel); padding: 12px; overflow-y: auto; scrollbar-gut
 .empty h1 { color: var(--text); }
 .empty button { margin-top: 16px; }
 
-.library { display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: 0; }
+.library { display: grid; grid-template-columns: 230px minmax(0, 1fr) 230px; min-height: 0; }
 .library main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
 .library aside > button { margin-top: 6px; }
-.library .presets { margin-top: 18px; }
 .hint { margin-top: 6px; font-size: 12px; }
+.search { width: 250px; }
+.new-name { margin-top: 10px; }
+.keywords { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.keywords button { padding: 2px 8px; }
+.facts { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.versions { display: grid; gap: 6px; }
+.version { display: grid; grid-template-columns: 72px 1fr; gap: 8px; align-items: center; padding: 4px; text-align: left; flex: 1; }
+.version img { width: 72px; height: 48px; object-fit: contain; }
 .size { display: flex; align-items: center; gap: 8px; }
 .size input { width: 120px; }
 .grid { display: grid; gap: 8px; padding: 4px 12px 12px; overflow-y: auto; align-content: start; }
@@ -80,10 +87,10 @@ aside { background: var(--panel); padding: 12px; overflow-y: auto; scrollbar-gut
 .canvas-area canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .badge { position: absolute; left: 12px; top: 8px; background: #000a; padding: 2px 8px; border-radius: 4px; }
 .toolbar output { min-width: 42px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.crop-tools .slider { flex: 1; min-width: 120px; margin: 0; }
 .filmstrip { grid-column: 1 / -1; display: flex; gap: 4px; padding: 8px 12px; overflow-x: auto; background: #161616; }
 .frame { flex: none; width: 88px; padding: 2px; background: var(--panel); overflow: hidden; }
 .frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.frame[aria-pressed='true'] { background: #6a6a6a; }
 .frame[aria-current='true'] { border-color: #ddd; }
 
 .crop-frame { position: absolute; overflow: hidden; }
@@ -96,7 +103,7 @@ aside { background: var(--panel); padding: 12px; overflow-y: auto; scrollbar-gut
 .sw { left: 0; bottom: 0; border-width: 0 0 4px 4px; cursor: nesw-resize; }
 .se { right: 0; bottom: 0; border-width: 0 4px 4px 0; cursor: nwse-resize; }
 
-.histogram { position: sticky; top: -12px; z-index: 1; margin: -12px -12px 0; padding: 12px 12px 6px; background: var(--panel); }
+.histogram { padding-bottom: 6px; }
 .histogram-title { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
 .histogram-title h2 { margin: 0; }
 .histogram-title output { font-variant-numeric: tabular-nums; }
@@ -108,6 +115,31 @@ aside { background: var(--panel); padding: 12px; overflow-y: auto; scrollbar-gut
 .histogram-parts .active { background: #3d3d3d; color: #fff; }
 .histogram .info { margin-top: 4px; font-size: 12px; }
 .right > .info { margin: 6px 0 4px; font-size: 12px; }
+.develop .right { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+.tool-panel { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; margin: 0 -12px; padding: 10px 0 12px 12px; }
+.tool-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; margin: 4px -4px 0; padding-bottom: 8px; border-bottom: 1px solid #161616; }
+.tool-tabs button { display: grid; justify-items: center; gap: 2px; padding: 6px 0 4px; background: none; font-size: 12px; color: var(--muted); }
+.tool-tabs button:hover { background: var(--raised); }
+.tool-tabs button[aria-selected='true'] { background: #565656; color: #fff; }
+.icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tab-row { display: flex; gap: 12px; margin-bottom: 12px; border-bottom: 1px solid #161616; }
+.tab-row button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 4px 1px 6px; color: var(--muted); }
+.tab-row button:hover { background: none; color: var(--text); }
+.tab-row button[aria-selected='true'] { color: #fff; border-color: #dcdcdc; }
+.panel-foot { flex: none; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; margin: 0 -12px; padding: 8px 12px; border-top: 1px solid #161616; }
+.choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+.choices button { padding: 4px; }
+.choices + .choices { margin-top: 4px; }
+.choices.two { grid-template-columns: 1fr 1fr; }
+.actions-row { margin-top: 18px; }
+.together { padding: 8px 0; border-bottom: 1px solid #161616; }
+label.check { display: flex; gap: 6px; align-items: center; }
+.field { display: grid; gap: 4px; margin: 12px 0; }
+.together label { display: flex; gap: 6px; align-items: center; }
+.together .hint { margin: 4px 0; }
+.history { display: grid; gap: 1px; }
+.history .hint { margin: 0 0 8px; }
+.history .undone { color: #7c7c7c; }
 .section { border-top: 1px solid #161616; }
 .section summary { padding: 9px 0; font-weight: 600; cursor: default; }
 .section-body { padding-bottom: 10px; }
@@ -131,6 +163,14 @@ input[type='range']::-webkit-slider-thumb { appearance: none; width: 12px; heigh
 dialog { background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 20px; width: 380px; }
 dialog::backdrop { background: #0009; }
 dialog label { display: grid; grid-template-columns: 1fr 150px; align-items: center; margin: 10px 0; }
+dialog.merge { width: min(1000px, 90vw); }
+.merge-preview { height: min(560px, 55vh); display: grid; place-items: center; background: #111; border-radius: 6px; margin: 14px 0; overflow: hidden; }
+.merge-preview canvas { max-width: 100%; max-height: min(560px, 55vh); }
+.merge-preview p { max-width: 460px; text-align: center; padding: 0 20px; }
+dialog .merge-progress { display: block; min-height: 52px; }
+.merge-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-height: 52px; }
+.merge-options label { display: flex; gap: 8px; margin: 0; }
+.merge-options .hint { flex-basis: 100%; margin: 0; white-space: normal; }
 dialog progress { width: 100%; margin: 10px 0; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .message { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); background: #e2e2e2; color: #161616; padding: 8px 14px; border-radius: 6px; }
@@ -141,7 +181,6 @@ dialog progress { width: 100%; margin: 10px 0; }
 .mask-overlay circle { pointer-events: auto; fill: #fff; stroke: #000; cursor: pointer; }
 .mask-overlay circle.move { fill: #d23c3c; stroke: #fff; stroke-width: 2; cursor: move; }
 .mask-overlay g:not(.selected) circle { fill: #777; }
-.masks { border-top: 1px solid #161616; padding-top: 10px; }
 .masks h2 { margin-top: 0; }
 .masks .hint { margin: 8px 0; white-space: normal; }
 .mask-options { margin: 10px 0; }

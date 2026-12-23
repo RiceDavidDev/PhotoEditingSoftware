@@ -40,11 +40,14 @@ if errorlevel 1 pause
 exit /b
 
 :setup
-rem npm writes this file last, so without it an install was never finished.
-if not exist node_modules\.package-lock.json (
-  echo Setting up. This happens once and can take a few minutes.
+rem An update can add new parts to download. The copy of package-lock.json is made
+rem last, so a missing or different copy means the install is unfinished or old.
+fc /b package-lock.json node_modules\.installed-lock >nul 2>nul
+if errorlevel 1 (
+  echo Setting up. This happens after some updates and can take a few minutes.
   call npm install
   if errorlevel 1 goto failed
+  copy /y package-lock.json node_modules\.installed-lock >nul
 )
 rem Downloads Electron itself, or does nothing if it is already here.
 node node_modules\electron\install.js

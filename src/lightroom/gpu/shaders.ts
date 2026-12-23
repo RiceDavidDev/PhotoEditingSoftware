@@ -84,11 +84,26 @@ uniform vec3 uToSourceY;
 uniform vec2 uTilt;
 uniform float uBend, uFill;
 uniform vec2 uShape;
+uniform bool uUseOptics;
+uniform float uLensBend[5];
+uniform vec3 uLensRed, uLensBlue, uLensLight;
 vec2 toSource(vec2 out01) {
   vec2 q = (vec2(dot(uToSourceX, vec3(out01, 1.0)), dot(uToSourceY, vec3(out01, 1.0))) - 0.5) * uFill;
   q /= 1.0 + dot(uTilt, q);
   vec2 r = q * uShape;
-  return q * (1.0 + uBend * dot(r, r)) + 0.5;
+  float scale = 1.0 + uBend * dot(r, r);
+  if (uUseOptics) {
+    float d = length(r) * scale;
+    scale *= uLensBend[0] + d * (uLensBend[1] + d * (uLensBend[2] + d * (uLensBend[3] + d * uLensBend[4])));
+  }
+  return q * scale + 0.5;
+}
+// How much light the lens lost here, to be given back.
+float lensLight(vec2 p) {
+  if (!uUseOptics) return 1.0;
+  vec2 r = (p - 0.5) * uShape;
+  float d = dot(r, r);
+  return 1.0 / max(0.15, 1.0 + d * (uLensLight.x + d * (uLensLight.y + d * uLensLight.z)));
 }
 bool outside(vec2 p) { return any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0))); }
 `
@@ -112,6 +127,19 @@ uniform float uGain;
 uniform float uLumaNoise, uColorNoise;  // how different still counts as "similar"
 uniform float uLumaMix, uColorMix;
 
+// A lens bends each color slightly differently, which leaves fringes near the
+// corners. Fetching red and blue from where they really landed lines them up.
+vec3 fetch(vec2 p, float lod) {
+  vec3 c = textureLod(uPhoto, p, lod).rgb;
+  if (uUseOptics) {
+    vec2 q = p - 0.5;
+    float d = length(q * uShape);
+    c.r = textureLod(uPhoto, 0.5 + q * (uLensRed.x + d * (uLensRed.y + d * uLensRed.z)), lod).r;
+    c.b = textureLod(uPhoto, 0.5 + q * (uLensBlue.x + d * (uLensBlue.y + d * uLensBlue.z)), lod).b;
+  }
+  return c;
+}
+
 const vec3 Y = vec3(0.25, 0.5, 0.25);
 vec3 split(vec3 c) { // into brightness and two color differences
   c = sqrt(max(c, 0.0) * uGain);
@@ -129,20 +157,20 @@ void main() {
   vec2 p = toSource(out01);
   // Past the edge, repeat the edge, so sharpening sees no false border there.
   p = clamp(p, 0.0, 1.0);
-  if (uLumaMix <= 0.0 && uColorMix <= 0.0) { color = vec4(texture(uPhoto, p).rgb, 1.0); return; }
+  if (uLumaMix <= 0.0 && uColorMix <= 0.0) { color = vec4((uUseOptics ? fetch(p, log2(max(1.0, 1.0 / uPixelScale))) : texture(uPhoto, p).rgb) * lensLight(p), 1.0); return; }
 
   // Zoomed out, each screen pixel already averages several photo pixels.
   float shrink = max(1.0, 1.0 / uPixelScale);
   float lod = log2(shrink);
   vec2 unit = uTexel * shrink;
-  vec3 here = split(textureLod(uPhoto, p, lod).rgb);
+  vec3 here = split(fetch(p, lod));
 
   // Stuck sensor pixels are far outside the range of the ring around them, so
   // pull each value back into that range. Real detail is wider and stays.
   vec3 low = vec3(9.0), high = vec3(-9.0);
   for (int i = 0; i < 8; i++) {
     float angle = float(i) * 0.7853982;
-    vec3 ring = split(textureLod(uPhoto, p + vec2(cos(angle), sin(angle)) * unit * 2.5, lod).rgb);
+    vec3 ring = split(fetch(p + vec2(cos(angle), sin(angle)) * unit * 2.5, lod));
     low = min(low, ring);
     high = max(high, ring);
   }
@@ -151,13 +179,13 @@ void main() {
   vec3 result = here;
 
   if (uLumaMix > 0.0) {
-    float guide = split(textureLod(uPhoto, p, lod + 1.0).rgb).x;
+    float guide = split(fetch(p, lod + 1.0)).x;
     float h = uLumaNoise / shrink;
     float sum = 0.0, total = 0.0;
     for (int j = -4; j <= 4; j++) for (int i = -4; i <= 4; i++) {
       vec2 at = p + vec2(i, j) * unit;
-      float near = split(textureLod(uPhoto, at, lod).rgb).x;
-      float nearGuide = split(textureLod(uPhoto, at, lod + 1.0).rgb).x;
+      float near = split(fetch(at, lod)).x;
+      float nearGuide = split(fetch(at, lod + 1.0)).x;
       float d = (nearGuide - guide) / h;
       float w = exp(-0.5 * d * d - float(i * i + j * j) / 14.0);
       sum += near * w;
@@ -168,12 +196,12 @@ void main() {
 
   if (uColorMix > 0.0) {
     // Color blotches are wide, so look further with coarser samples.
-    vec3 guide = split(textureLod(uPhoto, p, lod + 2.0).rgb);
+    vec3 guide = split(fetch(p, lod + 2.0));
     float h = uColorNoise / shrink;
     vec2 sum = vec2(0.0);
     float total = 0.0;
     for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) {
-      vec3 near = split(textureLod(uPhoto, p + vec2(i, j) * unit * 3.0, lod + 1.6).rgb);
+      vec3 near = split(fetch(p + vec2(i, j) * unit * 3.0, lod + 1.6));
       vec3 d = (near - vec3(guide.x, clamp(guide.yz, low.yz, high.yz))) / vec3(h * 2.5, h, h);
       float w = exp(-0.5 * dot(d, d) - float(i * i + j * j) / 8.0);
       sum += near.yz * w;
@@ -181,7 +209,7 @@ void main() {
     }
     result.yz = mix(here.yz, sum / total, uColorMix);
   }
-  color = vec4(join(result), 1.0);
+  color = vec4(join(result) * lensLight(p), 1.0);
 }`
 
 /** Shrinks the photo to a small copy holding its brightness and its haze (the darkest channel). */
@@ -225,7 +253,7 @@ uniform float uPixelScale;   // output pixels per source pixel
 uniform vec3 uBackground;
 uniform mat3 uWhiteBalance;
 uniform float uBaseContrast;  // RAW files start flat, so they get a gentle default curve
-uniform float uGain, uBaseGain;
+uniform float uGain, uBaseGain, uBrightest;
 uniform float uHighlights, uShadows, uWhites, uBlacks, uContrast;
 uniform float uClarity, uSharpen, uVibrance, uSaturation, uVignette;
 uniform vec3 uMixer[8];      // hue, saturation, luminance for each color band
@@ -333,7 +361,7 @@ void main() {
   c *= exp2(tone.z * 1.4 * smoothstep(-0.3, 2.6, stops) + tone.w * 1.8 * smoothstep(0.3, -4.0, stops) * smoothstep(-13.0, -7.0, stops));
 
   // 3. Fit into the displayable range, then switch to sRGB units.
-  c = encode(shoulder(c, max(1.0, uGain * exp2(tone.x + tone.z * 1.4))));
+  c = encode(shoulder(c, max(1.0, uGain * uBrightest * exp2(tone.x + tone.z * 1.4))));
 
   // Haze lifts every channel by the same veil of light. The darkest channel
   // nearby shows how thick it is, so subtract that much and stretch back out.
@@ -352,7 +380,9 @@ void main() {
 
   // 5. Clarity (contrast between broad areas), texture (between small patches)
   //    and sharpening (between neighbors).
-  float here = seenLuma(source);
+  // The blurred copy was made before the lens correction, so compare like with like.
+  float light = lensLight(p);
+  float here = seenLuma(source / light);
   float mid = 1.0 - pow(abs(2.0 * luma(c) - 1.0), 3.0);
   c += (here - nearby.r) * clamp(extra.y, -1.0, 1.0) * 0.7 * mid;
   if (uTexture != 0.0) c += (softLuma(p, 1.5) - softLuma(p, 4.0)) * uTexture * 1.2 * mid;

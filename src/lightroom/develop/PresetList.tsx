@@ -7,10 +7,9 @@ export function PresetList({ canSave = false }: { canSave?: boolean }) {
   const [name, setName] = useState('')
   return (
     <div className="presets">
-      <h2>Presets</h2>
       {[...BUILTIN_PRESETS, ...presets].map((preset) => (
         <div key={preset.id} className="row">
-          <button className="plain" onClick={() => applyLook(preset.settings)}>
+          <button className="plain" onClick={() => applyLook(preset.settings, `Preset: ${preset.name}`)}>
             {preset.name}
           </button>
           {!preset.id.startsWith('builtin-') && (
