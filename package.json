@@ -1,0 +1,36 @@
+{
+  "name": "photo-editing-software",
+  "productName": "Photo Editing Software",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A desktop photo editor: photo library, RAW development and layered editing.",
+  "type": "module",
+  "main": "./out/main/lightroom.js",
+  "scripts": {
+    "dev:lightroom": "electron-vite dev --entry out/main/lightroom.js",
+    "dev:photoshop": "electron-vite dev --entry out/main/photoshop.js",
+    "build": "electron-vite build",
+    "start:lightroom": "electron out/main/lightroom.js",
+    "start:photoshop": "electron out/main/photoshop.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && node --test \"tests/photoshop/*.test.ts\""
+  },
+  "dependencies": {
+    "exifr": "^7.1.3",
+    "libraw-wasm": "^1.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-vite": "^6.0.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}
