@@ -9,6 +9,7 @@ import { runFill } from "./fillDialog.ts";
 import { LayersPanel } from "./layersPanel.ts";
 import { STYLES } from "./styles.ts";
 import { TOOLS, defaultSettings } from "./tools.ts";
+import type { TransformBox } from "./transformBox.ts";
 import { Viewport } from "./viewport.ts";
 
 export interface WorkspaceOptions { host?: FileHost }
@@ -26,6 +27,7 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
   const host = options.host ?? browserHost;
   const settings = defaultSettings();
   let editor = Editor.blank(1600, 1000);
+  const starter = editor; // the empty page shown before anything is opened
 
   // ---- parts of the window --------------------------------------------------
   const menu = el("div", { className: "ps-menu" });
@@ -33,8 +35,9 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
   const toolbar = el("div", { className: "ps-tools", ariaLabel: "Tools" });
   const zoomText = el("span"), sizeText = el("span"), message = el("span", { className: "ps-message", role: "status" });
   const status = el("div", { className: "ps-status" }, zoomText, sizeText, message);
-  const layers = new LayersPanel();
-  const viewport = new Viewport(editor, {
+  const layers = new LayersPanel(() => void attempt(startTransform));
+  const viewport: Viewport = new Viewport(editor, {
+    transformChanged,
     settings, settingsChanged: renderTools, say,
     viewChanged: (z) => { zoomText.textContent = `${z < 0.1 ? (z * 100).toFixed(1) : Math.round(z * 100)}%`; },
   });
@@ -42,10 +45,10 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
   container.append(root);
 
   let clearMessage = 0;
-  function say(text: string): void {
+  function say(text: string, stay = false): void {
     message.textContent = text;
     clearTimeout(clearMessage);
-    clearMessage = window.setTimeout(() => { message.textContent = ""; }, 8000);
+    if (!stay) clearMessage = window.setTimeout(() => { message.textContent = ""; }, 8000);
   }
 
   /** Runs something that may fail and shows the reason instead of ignoring it. */
@@ -60,6 +63,8 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
       pixels(buffer, area) { viewport.compositor.markDirty(buffer, area); layers.stale(buffer); viewport.redraw(); },
       changed: refresh,
     };
+    editor.maxSide = viewport.compositor.maxSide;
+    editor.resampler = viewport.compositor.resample;
     viewport.setEditor(editor);
     refresh();
   }
@@ -124,7 +129,35 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
   }
   async function place(): Promise<void> {
     const f = await host.openFile(IMAGE_TYPES);
-    if (f) editor.placeImage(await decodeImage(f.name, toBlob(f.bytes), viewport.compositor.maxSide));
+    if (f) editor.placeImage(await decodeImage(f.name, toBlob(f.bytes), viewport.compositor.maxSide), true);
+    if (f) startTransform();
+  }
+  /**
+   * Files dragged in from a folder. Like Photoshop: with a picture open, each one
+   * becomes a new layer. On the untouched starting page, the first one opens.
+   * A .layers file is a whole document, so it always opens.
+   */
+  async function dropFiles(files: File[]): Promise<void> {
+    const failed: string[] = [];
+    say("");
+    let added = 0;
+    for (const f of files) {
+      try {
+        const isDocument = f.name.toLowerCase().endsWith(".layers");
+        if (isDocument || (editor === starter && !editor.dirty)) await openBytes(f.name, f);
+        else {
+          const target = editor;
+          const image = await decodeImage(f.name, f, viewport.compositor.maxSide);
+          if (target !== editor) continue; // another document was opened meanwhile
+          editor.placeImage(image, true);
+          added++;
+        }
+      } catch (err) { failed.push(err instanceof Error ? err.message : String(err)); }
+    }
+    if (failed.length) say(failed.join(" "));
+    else if (added === 1) say("Added as a new layer.");
+    else if (added) say( `Added ${added} new layers.`);
+    if (added === 1) startTransform(); // like Photoshop, ready to resize straight away
   }
   async function save(): Promise<void> {
     const saving = editor, undoAt = saving.undoLabel;
@@ -140,6 +173,26 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
     const where = await host.saveFile(`${editor.name}.${type === "image/png" ? "png" : "jpg"}`, data);
     if (where) say(`Exported ${where}`);
   }
+  function startTransform(): void {
+    viewport.beginTransform();
+    // A click on a button leaves it focused, and Enter would press it again.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }
+
+  let transforming = false;
+  /** The frame opened, moved or closed. */
+  function transformChanged(): void {
+    const t = viewport.transform, open = t !== null;
+    if (open !== transforming) {
+      transforming = open;
+      // Until it is applied, other edits would pull the layers out from under it.
+      layers.root.inert = toolbar.inert = open;
+      say(open ? "Drag a handle to resize, or outside the frame to rotate. Ctrl+drag a corner to distort, or a side to skew." : "", open);
+      renderMenu();
+      renderTools();
+    } else if (t) showTransformNumbers();
+  }
+
   async function contentAwareFill(): Promise<void> {
     const job = editor.prepareFill(settings.fillGrow, settings.fillNewLayer);
     const filled = await runFill(root, job.input);
@@ -149,7 +202,7 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
 
   // ---- menu, options and toolbar ----------------------------------------------------
   function renderMenu(): void {
-    const b = (text: string, title: string, run: () => Promise<unknown> | void, enabled = true) => el("button", { title, disabled: !enabled, onclick: () => void attempt(run) }, text);
+    const b = (text: string, title: string, run: () => Promise<unknown> | void, enabled = true) => el("button", { title, disabled: !enabled || (viewport.transform !== null && !title.startsWith("Fit ") && !title.startsWith("Actual ")), onclick: () => void attempt(run) }, text);
     const gap = () => el("span", { className: "ps-gap" });
     const sel = editor.state.selection !== null;
     menu.replaceChildren(
@@ -186,11 +239,15 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
 
     const t = settings.tool;
     const percent = (label: string, key: "hardness" | "opacity" | "flow", min: number) => slider(label, min, 100, settings[key], "%", (v) => { settings[key] = v; });
-    const check = (label: string, key: "contiguous" | "pressureSize" | "fillNewLayer") => {
+    const check = (label: string, key: "contiguous" | "pressureSize" | "fillNewLayer" | "snap" | "clickPicks") => {
       const i = el("input", { type: "checkbox", checked: settings[key] });
       i.onchange = () => { settings[key] = i.checked; };
       return el("label", {}, i, label);
     };
+    if (viewport.transform) {
+      optionsBar.replaceChildren(...transformOptions(viewport.transform));
+      return;
+    }
     const parts: Node[] = [el("strong", {}, TOOLS.find((x) => x.id === t)!.name.replace(/ \(.*/, ""))];
     if (t === "brush" || t === "eraser") {
       parts.push(slider("Size", 1, 1000, settings.size, " px", (v) => { settings.size = v; viewport.updateCursor(); }),
@@ -206,15 +263,53 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
     if (t === "rect" || t === "ellipse" || t === "lasso" || t === "wand") {
       parts.push(el("span", { className: "ps-gap" }), slider("Fill edge", 0, 50, settings.fillGrow, " px", (v) => { settings.fillGrow = v; }), check("Fill on a new layer", "fillNewLayer"));
     }
+    if (t === "move") {
+      const run = (text: string, title: string, go: () => void) => el("button", { title, onclick: () => void attempt(go) }, text);
+      parts.push(
+        el("div", { className: "ps-buttons" },
+          run("Transform", "Resize, rotate or distort (Ctrl+T)", startTransform),
+          run("Flip across", "Swap left and right", () => editor.flip("x")), run("Flip down", "Swap top and bottom", () => editor.flip("y")),
+          run("Turn right", "Rotate a quarter turn clockwise", () => editor.rotateQuarter(1))),
+        el("label", { title: "One layer lines up with the canvas. Several line up with each other" }, "Align",
+          el("div", { className: "ps-buttons" }, ...(["left", "center", "right", "top", "middle", "bottom"] as const).map((edge) => run(edge[0].toUpperCase() + edge.slice(1), `Align ${edge}`, () => editor.align(edge))))),
+        el("label", { title: "Needs three or more selected layers" }, "Space out",
+          el("div", { className: "ps-buttons" }, run("Across", "Even spacing left to right", () => editor.distribute("x")), run("Down", "Even spacing top to bottom", () => editor.distribute("y")))),
+        check("Snap", "snap"), check("Click picks the layer", "clickPicks"));
+    }
     optionsBar.replaceChildren(...parts);
     viewport.updateCursor();
+  }
+
+  let showTransformNumbers = () => {};
+
+  function transformOptions(t: TransformBox): Node[] {
+    const box = (label: string, run: (v: number) => void, min: string) => {
+      const i = el("input", { type: "number", min, step: "any" });
+      i.onchange = () => { if (Number.isFinite(i.valueAsNumber)) run(i.valueAsNumber); showTransformNumbers(); };
+      return { i, view: el("label", {}, label, i) };
+    };
+    const w = box("Width", (v) => { if (v >= 1) t.setSize(v, t.keepShape ? (t.height * v) / t.width : t.height); }, "1");
+    const h = box("Height", (v) => { if (v >= 1) t.setSize(t.keepShape ? (t.width * v) / t.height : t.width, v); }, "1");
+    const a = box("Angle", (v) => t.setAngle(v), "-360");
+    const round = (v: number) => String(Math.round(v * 10) / 10 || 0);
+    showTransformNumbers = () => { w.i.value = round(t.width); h.i.value = round(t.height); a.i.value = round(t.angle); };
+    showTransformNumbers();
+    const keep = el("input", { type: "checkbox", checked: t.keepShape });
+    keep.onchange = () => { t.keepShape = keep.checked; };
+    const b = (text: string, title: string, onclick: () => void, className = "") => el("button", { title, onclick, className }, text);
+    return [
+      el("strong", {}, "Transform"), w.view, h.view, el("label", { title: "Hold Shift to do the opposite" }, keep, "Keep shape"), a.view,
+      el("div", { className: "ps-buttons" }, b("Flip across", "Swap left and right", () => t.flip("x")), b("Flip down", "Swap top and bottom", () => t.flip("y")),
+        b("Turn left", "A quarter turn anticlockwise", () => t.turn(-1)), b("Turn right", "A quarter turn clockwise", () => t.turn(1))),
+      el("div", { className: "ps-buttons" }, b("Apply", "Enter", () => viewport.endTransform(true), "main"), b("Cancel", "Escape", () => viewport.endTransform(false))),
+    ];
   }
 
   // ---- keyboard --------------------------------------------------------------------------
   const ctrlKeys: Record<string, () => Promise<unknown> | void> = {
     z: () => editor.undo(), "shift+z": () => editor.redo(), y: () => editor.redo(),
     a: () => editor.selectAll(), d: () => editor.deselect(), "shift+i": () => editor.invertSelected(),
-    j: () => editor.layerFromSelection(), e: () => editor.mergeDown(), "shift+n": () => editor.addLayer(),
+    j: () => editor.layerFromSelection(), "shift+j": () => editor.layerFromSelection(true), t: startTransform, e: () => editor.mergeDown(), "shift+n": () => editor.addLayer(),
     "[": () => editor.reorder(-1), "]": () => editor.reorder(1),
     n: newDocument, o: open, s: save,
     "0": () => viewport.fit(), "1": () => viewport.actualSize(), "=": () => viewport.zoomBy(1.5), "-": () => viewport.zoomBy(1 / 1.5),
@@ -226,12 +321,24 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
     if (t instanceof HTMLInputElement && ["text", "number"].includes(t.type)) return;
     const key = e.key.toLowerCase();
     if (key === " ") { e.preventDefault(); viewport.spaceHeld = true; viewport.updateCursor(); return; }
+    const arrow = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[key], far = e.shiftKey ? 10 : 1;
+    if (viewport.transform && !viewport.dragging) {
+      const zooming = (e.ctrlKey || e.metaKey) && ["0", "1", "=", "-"].includes(key);
+      if (key === "enter" && !(t instanceof HTMLButtonElement)) viewport.endTransform(true);
+      else if (key === "escape") viewport.endTransform(false);
+      else if (arrow) viewport.transform.nudge(arrow[0] * far, arrow[1] * far);
+      else if (zooming) void ctrlKeys[key]();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (viewport.dragging) return; // don't change layers in the middle of a stroke
     let run: (() => Promise<unknown> | void) | undefined;
     if (e.ctrlKey || e.metaKey) run = ctrlKeys[(e.shiftKey ? "shift+" : "") + key];
     else if (key === "backspace" && e.altKey) run = () => editor.fill(settings.foreground);
     else if (key === "backspace" && e.shiftKey) run = contentAwareFill;
     else if (key === "delete" || key === "backspace") run = () => editor.clearSelected();
+    else if (arrow && settings.tool === "move" && !(t instanceof HTMLInputElement) && !(t instanceof HTMLSelectElement)) run = () => editor.moveBy(arrow[0] * far, arrow[1] * far);
     else if (key === "x") run = () => { [settings.foreground, settings.background] = [settings.background, settings.foreground]; renderTools(); };
     else if (key === "d") run = () => { settings.foreground = [0, 0, 0]; settings.background = [255, 255, 255]; renderTools(); };
     else if (key === "[" || key === "]") run = () => {
@@ -247,18 +354,33 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
   }
   const keyUp = (e: KeyboardEvent) => { if (e.key === " ") { viewport.spaceHeld = false; viewport.updateCursor(); } };
   const blur = () => { viewport.spaceHeld = false; viewport.updateCursor(); };
-  // Drop a file to open it. Paste a copied picture to add it as a layer.
+  // Paste a copied picture to add it as a layer.
   function paste(e: ClipboardEvent): void {
     const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith("image/"));
-    if (f) void attempt(async () => editor.placeImage(await decodeImage("Pasted image.png", f, viewport.compositor.maxSide)));
+    if (f && !viewport.transform) void attempt(async () => editor.placeImage(await decodeImage("Pasted image.png", f, viewport.compositor.maxSide)));
   }
-  root.ondragover = (e) => { e.preventDefault(); root.classList.add("ps-drop"); };
-  root.ondragleave = () => root.classList.remove("ps-drop");
+  const dropHint = el("div", { className: "ps-drop-hint" });
+  root.append(dropHint);
+  // While a file hovers, dragover repeats several times a second. If it goes quiet,
+  // the drag ended somewhere else, so the hint must not stay behind.
+  let hintTimer = 0;
+  const hideHint = () => { clearTimeout(hintTimer); root.classList.remove("ps-drop"); };
+  const canDrop = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files") && !viewport.dragging && !viewport.transform && !root.querySelector("dialog[open]");
+  root.ondragover = (e) => {
+    e.preventDefault(); // without this the window refuses the drop
+    const ok = canDrop(e);
+    if (e.dataTransfer) e.dataTransfer.dropEffect = ok ? "copy" : "none";
+    dropHint.textContent = editor === starter && !editor.dirty ? "Drop to open" : "Drop to add as a new layer";
+    root.classList.toggle("ps-drop", ok);
+    clearTimeout(hintTimer);
+    hintTimer = window.setTimeout(hideHint, 1000);
+  };
+  // Also fires when moving between buttons and panels, so check it really left.
+  root.ondragleave = (e) => { if (!(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) hideHint(); };
   root.ondrop = (e) => {
     e.preventDefault();
-    root.classList.remove("ps-drop");
-    const f = e.dataTransfer?.files[0];
-    if (f) void attempt(() => openBytes(f.name, f));
+    hideHint();
+    if (canDrop(e)) void attempt(() => dropFiles([...e.dataTransfer!.files]));
   };
   document.addEventListener("keydown", keyDown);
   document.addEventListener("keyup", keyUp);
@@ -283,6 +405,7 @@ export function mountPhotoshopWorkspace(container: HTMLElement, options: Workspa
       document.removeEventListener("paste", paste);
       window.removeEventListener("blur", blur);
       clearTimeout(clearMessage);
+      clearTimeout(hintTimer);
       viewport.dispose();
       root.remove();
     },

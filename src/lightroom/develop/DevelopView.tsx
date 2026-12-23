@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { defaultSettings } from '@shared/settings'
 import type { DevelopSettings, Photo } from '@shared/types'
-import { FULL_CROP, mirror, outputSize, turnCrop, turnedSize } from '../gpu/geometry'
-import { DevelopRenderer } from '../gpu/renderer'
+import { FULL_CROP, mirror, outputSize, turnCrop, turnedSize, warpFor } from '../gpu/geometry'
+import { DevelopRenderer, type Overlay } from '../gpu/renderer'
 import { decodePhoto, type ShotInfo } from '../image/decode'
 import { encodeImage, renderPhoto } from '../image/render'
 import { Filmstrip } from '../library/Filmstrip'
@@ -10,8 +10,16 @@ import { refreshThumb } from '../library/thumbs'
 import { activePhoto, adjust, commit, complain, copyLook, edit, pasteLook, redo, say, settingsOf, undo, useStore } from '../store'
 import { RatingControls } from '../ui/Rating'
 import { Slider } from '../ui/Slider'
+import { autoLight, neutralize } from './auto'
+import { brushRadius, useSizeKeys } from './brush'
 import { CropOverlay } from './CropOverlay'
+import { HealOverlay } from './HealOverlay'
+import { HealPanel, removeSpot } from './HealPanel'
 import { Histogram } from './Histogram'
+import { MaskOverlay } from './MaskOverlay'
+import { MaskPanel, type Brush } from './MaskPanel'
+import { addMask, growStroke, startStroke } from './masks'
+import { PaintLayer } from './PaintLayer'
 import { Panels } from './Panels'
 import { PresetList } from './PresetList'
 import { useViewport } from './useViewport'
@@ -31,6 +39,8 @@ const ASPECTS: [string, (original: number) => number | null][] = [
   ['3 : 2', () => 3 / 2],
   ['16 : 9', () => 16 / 9]
 ]
+
+type Tool = 'crop' | 'mask' | 'heal' | 'picker'
 
 function describe({ camera, iso, shutter, aperture, focalLength }: ShotInfo): string {
   return [
@@ -59,7 +69,20 @@ function Developer({ photo }: { photo: Photo }) {
   const [failure, setFailure] = useState<string | null>(null)
   const [histogram, setHistogram] = useState<ImageData | null>(null)
   const [before, setBefore] = useState(false)
-  const [cropping, setCropping] = useState(false)
+  const [tool, setTool] = useState<Tool | null>(null)
+  const cropping = tool === 'crop'
+  const masking = tool === 'mask'
+  const healing = tool === 'heal'
+  const toggle = (name: Tool) => setTool((current) => (current === name ? null : name))
+  const [clipping, setClipping] = useState(false)
+  const [maskId, setMaskId] = useState<string | null>(null)
+  const [tinted, setTinted] = useState(false)
+  const [brush, setBrush] = useState<Brush>({ size: 30, softness: 60, erase: false })
+  const [healSize, setHealSize] = useState(12)
+  const [spotId, setSpotId] = useState<string | null>(null)
+  const [spotPath, setSpotPath] = useState<number[] | null>(null)
+  const activeMask = masking ? settings.masks.find(({ id }) => id === maskId) : undefined
+  useSizeKeys(healing ? healSize : brush.size, (size) => (healing ? setHealSize(size) : setBrush({ ...brush, size })))
   const [aspectName, setAspectName] = useState('Free')
   const { past, future, copied } = useStore()
 
@@ -124,6 +147,7 @@ function Developer({ photo }: { photo: Photo }) {
     const [width, height] = outputSize(ready.width, ready.height, shown.geometry)
     return { width, height }
   }, [ready, shown.geometry])
+  const overlay = useMemo<Overlay>(() => ({ clipping, mask: masking && tinted ? maskId : null }), [clipping, masking, tinted, maskId])
   const viewport = useViewport(area, size, `${photo.id}${cropping}`)
   const { canvas, view, ratio } = viewport
 
@@ -136,10 +160,10 @@ function Developer({ photo }: { photo: Photo }) {
     const frame = requestAnimationFrame(() => {
       if (element.width !== canvas.width) element.width = canvas.width
       if (element.height !== canvas.height) element.height = canvas.height
-      renderer.show(shown, view)
+      renderer.show(shown, view, overlay)
     })
     return () => cancelAnimationFrame(frame)
-  }, [renderer, ready, shown, view.x, view.y, view.width, view.height, canvas.width, canvas.height])
+  }, [renderer, ready, shown, overlay, view.x, view.y, view.width, view.height, canvas.width, canvas.height])
 
   useEffect(() => {
     if (!renderer || !ready) return setHistogram(null)
@@ -151,12 +175,25 @@ function Developer({ photo }: { photo: Photo }) {
     const onKey = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return
       if (event.key === '\\') setBefore((value) => !value)
-      if (event.key === 'r' && !event.ctrlKey && !event.metaKey) setCropping((value) => !value)
-      if (event.key === 'Escape' || event.key === 'Enter') setCropping(false)
+      if (event.key === 'r' && !event.ctrlKey && !event.metaKey) toggle('crop')
+      if (event.key === 'm') toggle('mask')
+      if (event.key === 'h') toggle('heal')
+      if (event.key === 'j') setClipping((value) => !value)
+      if (event.key === 'o') setTinted((value) => !value)
+      if (event.key === 'Escape' || event.key === 'Enter') setTool(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+  useEffect(() => {
+    if (!healing || !spotId) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return
+      if (event.key === 'Delete' || event.key === 'Backspace') removeSpot(spotId)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [healing, spotId])
   // Finish any half-done drag before leaving.
   useEffect(() => commit, [])
 
@@ -174,6 +211,29 @@ function Developer({ photo }: { photo: Photo }) {
     const w = Math.min(1, shape)
     const h = Math.min(1, 1 / shape)
     setGeometry({ crop: { x: (1 - w) / 2, y: (1 - h) / 2, w, h } })
+  }
+
+  const frame = { x: view.x / ratio, y: view.y / ratio, width: view.width / ratio, height: view.height / ratio }
+  const warp = useMemo(() => (ready ? warpFor(ready.width, ready.height, shown.geometry) : null), [ready, shown.geometry])
+  const addSpot = () => {
+    if (!renderer || !spotPath) return
+    const size = brushRadius(healSize)
+    const spot = { id: crypto.randomUUID(), points: spotPath, size, ...renderer.chooseSource(settings.spots, spotPath, size) }
+    edit((s) => ({ ...s, spots: [...s.spots, spot] }))
+    setSpotId(spot.id)
+    setSpotPath(null)
+  }
+  const auto = () => {
+    if (renderer && ready) edit((s) => ({ ...s, ...autoLight(s, (trial) => renderer.renderPixels(trial, 256)) }))
+  }
+  const pickNeutral = (event: MouseEvent<HTMLDivElement>) => {
+    if (!renderer || !ready) return
+    const box = event.currentTarget.getBoundingClientRect()
+    const u = (event.clientX - box.left - frame.x) / frame.width
+    const v = (event.clientY - box.top - frame.y) / frame.height
+    if (u < 0 || v < 0 || u > 1 || v > 1) return
+    edit((s) => ({ ...s, ...neutralize(renderer.sample(s, u, v)) }))
+    setTool(null)
   }
 
   const [sending, setSending] = useState(false)
@@ -215,8 +275,17 @@ function Developer({ photo }: { photo: Photo }) {
           <button aria-pressed={before} title="Press \" onClick={() => setBefore(!before)}>
             Before
           </button>
-          <button aria-pressed={cropping} title="Press R" onClick={() => setCropping(!cropping)}>
+          <button aria-pressed={cropping} title="Press R" onClick={() => toggle('crop')}>
             Crop
+          </button>
+          <button aria-pressed={masking} title="Press M" onClick={() => toggle('mask')}>
+            Masks
+          </button>
+          <button aria-pressed={healing} title="Press H" onClick={() => toggle('heal')}>
+            Heal
+          </button>
+          <button aria-pressed={clipping} title="Press J. Red has lost highlight detail, blue has lost shadow detail." onClick={() => setClipping(!clipping)}>
+            Clipping
           </button>
           <span className="push" />
           <button aria-pressed={viewport.fitted} onClick={viewport.fit}>
@@ -228,15 +297,41 @@ function Developer({ photo }: { photo: Photo }) {
             {sending ? 'Sending…' : 'Edit in layers'}
           </button>
         </div>
-        <div ref={setArea} className="canvas-area" {...(cropping ? {} : viewport.handlers)}>
+        <div ref={setArea} className={`canvas-area ${tool === 'picker' ? 'picking' : ''}`} {...(cropping ? {} : tool === 'picker' ? { onClick: pickNeutral } : viewport.handlers)}>
           {!ready && !failure && <p className="empty">Opening {photo.name}…</p>}
           {failure && <p className="empty">{failure}</p>}
           {before && <span className="badge">Before</span>}
+          {warp && activeMask?.kind === 'brush' && (
+            <PaintLayer
+              key={activeMask.id}
+              warp={warp}
+              frame={frame}
+              size={brushRadius(brush.size)}
+              erasing={brush.erase}
+              onStart={(points, erase) => startStroke(activeMask.id, { points, size: brushRadius(brush.size), softness: brush.softness, erase })}
+              onPaint={(points) => growStroke(activeMask.id, points)}
+              onEnd={commit}
+            />
+          )}
+          {warp && masking && <MaskOverlay masks={settings.masks} selectedId={maskId} onSelect={setMaskId} warp={warp} frame={frame} />}
+          {warp && healing && (
+            <>
+              <PaintLayer warp={warp} frame={frame} size={brushRadius(healSize)} onStart={setSpotPath} onPaint={setSpotPath} onEnd={addSpot} />
+              <HealOverlay
+                spots={settings.spots}
+                selectedId={spotId}
+                onSelect={setSpotId}
+                painting={spotPath && { points: spotPath, size: brushRadius(healSize) }}
+                warp={warp}
+                frame={frame}
+              />
+            </>
+          )}
           {cropping && ready && (
             <CropOverlay
               crop={geometry.crop}
               aspect={aspect}
-              frame={{ x: view.x / ratio, y: view.y / ratio, width: view.width / ratio, height: view.height / ratio }}
+              frame={frame}
             />
           )}
         </div>
@@ -262,7 +357,7 @@ function Developer({ photo }: { photo: Photo }) {
             <button onClick={() => setGeometry(turnCrop(geometry))}>Rotate right</button>
             <button onClick={() => setGeometry(mirror(geometry))}>Flip</button>
             <button onClick={() => setGeometry(defaultSettings().geometry)}>Reset crop</button>
-            <button className="primary" onClick={() => setCropping(false)}>
+            <button className="primary" onClick={() => setTool(null)}>
               Done
             </button>
           </div>
@@ -277,7 +372,26 @@ function Developer({ photo }: { photo: Photo }) {
       <aside className="right">
         <Histogram image={histogram} settings={settings} />
         <p className="info">{ready ? describe(ready.info) || photo.name : photo.name}</p>
-        <Panels settings={settings} />
+        {healing ? (
+          <HealPanel spots={settings.spots} selectedId={spotId} size={healSize} onSize={setHealSize} />
+        ) : masking ? (
+          <MaskPanel
+            masks={settings.masks}
+            selectedId={maskId}
+            tinted={tinted}
+            onSelect={setMaskId}
+            onTint={setTinted}
+            brush={brush}
+            onBrush={setBrush}
+            onAdd={(kind) => {
+              if (!ready) return
+              setMaskId(addMask(kind, warpFor(ready.width, ready.height, settings.geometry), ready.width, ready.height))
+              setTinted(true)
+            }}
+          />
+        ) : (
+          <Panels settings={settings} picking={tool === 'picker'} onPick={() => toggle('picker')} onAuto={auto} />
+        )}
       </aside>
       <Filmstrip />
     </div>

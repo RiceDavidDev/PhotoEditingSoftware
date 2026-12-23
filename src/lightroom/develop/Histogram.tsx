@@ -11,12 +11,12 @@ type Tone = 'blacks' | 'shadows' | 'exposure' | 'highlights' | 'whites'
  * it belongs to the slider that moves those tones. "range" is how far the
  * slider travels when dragged across the full width.
  */
-const TONES: { id: Tone; name: string; from: number; to: number; limit: number; range: number }[] = [
-  { id: 'blacks', name: 'Blacks', from: 0, to: 0.1, limit: 100, range: 200 },
-  { id: 'shadows', name: 'Shadows', from: 0.1, to: 0.3, limit: 100, range: 200 },
-  { id: 'exposure', name: 'Exposure', from: 0.3, to: 0.7, limit: 5, range: 5 },
-  { id: 'highlights', name: 'Highlights', from: 0.7, to: 0.9, limit: 100, range: 200 },
-  { id: 'whites', name: 'Whites', from: 0.9, to: 1, limit: 100, range: 200 }
+const TONES: { id: Tone; name: string; about: string; from: number; to: number; limit: number; range: number }[] = [
+  { id: 'blacks', name: 'Blacks', about: 'The very darkest areas', from: 0, to: 0.14, limit: 100, range: 200 },
+  { id: 'shadows', name: 'Shadows', about: 'Dark areas that still show detail', from: 0.14, to: 0.34, limit: 100, range: 200 },
+  { id: 'exposure', name: 'Exposure', about: 'The brightness of the whole photo', from: 0.34, to: 0.64, limit: 5, range: 5 },
+  { id: 'highlights', name: 'Highlights', about: 'Bright areas, such as skies', from: 0.64, to: 0.86, limit: 100, range: 200 },
+  { id: 'whites', name: 'Whites', about: 'The very brightest areas', from: 0.86, to: 1, limit: 100, range: 200 }
 ]
 
 /** The slider value after dragging by a fraction of the graph's width. */
@@ -90,6 +90,14 @@ export function Histogram({ image, settings }: Props) {
 
   return (
     <div className="histogram">
+      <div className="histogram-title">
+        <h2>Histogram</h2>
+        {tone && (
+          <output>
+            {tone.name} {signed(settings[tone.id], tone.id === 'exposure' ? 2 : 0)}
+          </output>
+        )}
+      </div>
       <div
         className="histogram-graph"
         onPointerDown={onPointerDown}
@@ -99,19 +107,16 @@ export function Histogram({ image, settings }: Props) {
         onPointerLeave={() => !drag.current && setActive(null)}
         onDoubleClick={() => tone && edit((current) => ({ ...current, [tone.id]: 0 }))}
       >
-        {tone && <i style={{ left: `${tone.from * 100}%`, width: `${(tone.to - tone.from) * 100}%` }} />}
         <canvas ref={ref} width={256} height={HEIGHT} aria-label="Histogram. The Light sliders below make the same changes as dragging it." />
+        <div className="histogram-parts" aria-hidden>
+          {TONES.map(({ id, name, from, to }) => (
+            <span key={id} className={id === active ? 'active' : ''} style={{ width: `${(to - from) * 100}%` }}>
+              {name}
+            </span>
+          ))}
+        </div>
       </div>
-      <p className="info">
-        {tone ? (
-          <>
-            <span>{tone.name}</span>
-            <span>{signed(settings[tone.id], tone.id === 'exposure' ? 2 : 0)}</span>
-          </>
-        ) : (
-          <span>Drag the graph to adjust tones</span>
-        )}
-      </p>
+      <p className="info">{tone ? tone.about : 'Drag a part left to darken it, right to brighten'}</p>
     </div>
   )
 }

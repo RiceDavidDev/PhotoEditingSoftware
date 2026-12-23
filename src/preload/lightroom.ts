@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AppApi } from '@shared/types'
 
 /**
@@ -9,6 +9,9 @@ const api: AppApi = {
   library: {
     load: () => ipcRenderer.invoke('library:load'),
     addFolder: () => ipcRenderer.invoke('library:addFolder'),
+    // Only this side of the bridge may learn where a dropped file is on the disk.
+    addDropped: (files) => ipcRenderer.invoke('library:addDropped', files.map((file) => webUtils.getPathForFile(file)).filter(Boolean)),
+    clearFiles: () => ipcRenderer.invoke('library:clearFiles'),
     removeFolder: (folder) => ipcRenderer.invoke('library:removeFolder', folder),
     saveRecord: (id, record) => ipcRenderer.invoke('library:saveRecord', id, record),
     savePresets: (presets) => ipcRenderer.invoke('library:savePresets', presets),

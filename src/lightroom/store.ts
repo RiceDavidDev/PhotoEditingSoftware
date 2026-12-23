@@ -1,18 +1,23 @@
 import { create } from 'zustand'
-import { fullSettings, lookOnly } from '@shared/settings'
+import { fullSettings, lookOnly, sameSettings } from '@shared/settings'
 import type { DevelopSettings, Flag, LibraryState, Photo, Preset } from '@shared/types'
 import { refreshThumb } from './library/thumbs'
 
 export interface Filter {
+  /** A folder's path, ONE_BY_ONE, or null for everything. */
   folder: string | null
   minRating: number
   flag: 'all' | 'pick' | 'reject' | 'unflagged'
 }
 
+/** Stands in for a folder path when showing photos that were added one by one. */
+export const ONE_BY_ONE = ':files'
+
 interface Store {
   ready: boolean
   view: 'library' | 'develop'
   folders: string[]
+  files: string[]
   photos: Photo[]
   presets: Preset[]
   filter: Filter
@@ -32,6 +37,7 @@ export const useStore = create<Store>(() => ({
   ready: false,
   view: 'library',
   folders: [],
+  files: [],
   photos: [],
   presets: [],
   filter: { folder: null, minRating: 0, flag: 'all' },
@@ -61,9 +67,10 @@ export const activePhoto = (state: Store): Photo | undefined => state.photos.fin
 
 /** The photos that pass the current filter, in library order. */
 export function visiblePhotos(photos: Photo[], filter: Filter): Photo[] {
+  const files = filter.folder === ONE_BY_ONE ? new Set(get().files) : null
   return photos.filter(
     (photo) =>
-      (!filter.folder || photo.path.startsWith(filter.folder + (filter.folder.includes('\\') ? '\\' : '/'))) &&
+      (files ? files.has(photo.path) : !filter.folder || photo.path.startsWith(filter.folder + (filter.folder.includes('\\') ? '\\' : '/'))) &&
       photo.rating >= filter.minRating &&
       (filter.flag === 'all' || (filter.flag === 'unflagged' ? photo.flag === null : photo.flag === filter.flag))
   )
@@ -77,7 +84,7 @@ function showLibrary(library: LibraryState): void {
     ready: true,
     selected: selected.filter((id) => ids.has(id)),
     activeId: activeId && ids.has(activeId) ? activeId : null,
-    filter: filter.folder && !library.folders.includes(filter.folder) ? { ...filter, folder: null } : filter
+    filter: filter.folder && !(filter.folder === ONE_BY_ONE ? library.files.length : library.folders.includes(filter.folder)) ? { ...filter, folder: null } : filter
   })
 }
 
@@ -87,6 +94,25 @@ export async function addFolder(): Promise<void> {
   if (library) showLibrary(library)
 }
 export const removeFolder = async (folder: string): Promise<void> => showLibrary(await window.api.library.removeFolder(folder))
+
+export const clearFiles = async (): Promise<void> => showLibrary(await window.api.library.clearFiles())
+
+/** Brings dropped photos and folders into the library and selects them. */
+export async function addDropped(files: File[]): Promise<void> {
+  if (files.length === 0) return
+  commit()
+  const { library, added } = await window.api.library.addDropped(files)
+  showLibrary(library)
+  const first = added[0]
+  if (!first) return say('Nothing there can be opened. Drop photos, or folders that contain photos.')
+  // Clear the filter, so what was just added can't be hidden by it.
+  set({ filter: { folder: null, minRating: 0, flag: 'all' } })
+  // One photo dropped while developing is a request to develop that one.
+  const stay = get().view === 'develop' && added.length === 1 && files.length === 1
+  open(first, stay ? 'develop' : 'library')
+  set({ selected: added })
+  say(`${added.length} ${added.length === 1 ? 'photo' : 'photos'} added.`)
+}
 
 /** Changes photos in memory and saves their records to the catalog. */
 function update(ids: string[], change: (photo: Photo) => Partial<Photo>, save = true): void {
@@ -138,7 +164,7 @@ export function commit(): void {
   const photo = activePhoto(get())
   if (!photo || !gesture) return
   set({ gesture: null })
-  if (JSON.stringify(gesture) === JSON.stringify(settingsOf(photo))) return
+  if (sameSettings(gesture, settingsOf(photo))) return
   set({ past: [...past.slice(-99), gesture], future: [] })
   persist(photo)
 }

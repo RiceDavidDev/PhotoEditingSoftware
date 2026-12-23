@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSettings } from '@shared/settings'
+import { defaultSettings, fullSettings, isDefault, lookOnly } from '@shared/settings'
 import type { DevelopSettings } from '@shared/types'
+import { neutralize } from '../../src/lightroom/develop/auto'
 import { resizeCrop } from '../../src/lightroom/develop/CropOverlay'
 import { dragTone } from '../../src/lightroom/develop/Histogram'
 import { whiteBalanceMatrix, wheelTint } from '../../src/lightroom/gpu/color'
 import { bakeCurves, curveFunction, LUT_SIZE } from '../../src/lightroom/gpu/curve'
-import { mirror, outputSize, outputToSource, turnCrop } from '../../src/lightroom/gpu/geometry'
+import { fromSource, mirror, outputSize, outputToSource, toSource, turnCrop, warpFor } from '../../src/lightroom/gpu/geometry'
 
 type Geometry = DevelopSettings['geometry']
 const geometry = (change: Partial<Geometry> = {}): Geometry => ({ ...defaultSettings().geometry, ...change })
@@ -58,6 +59,58 @@ describe('geometry', () => {
     const turned = { ...start, ...turnCrop(start) }
     // A quarter turn clockwise moves (u, v) to (1 - v, u).
     expectPoint(at(turned, 1 - 0.7, 0.2), at(start, 0.2, 0.7))
+  })
+})
+
+describe('lens and perspective correction', () => {
+  const bent = geometry({ rotate: 1, straighten: 5, distortion: 40, vertical: 50, horizontal: -30, crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.6 } })
+  it('is exactly off at zero', () => {
+    const g = geometry({ rotate: 1, straighten: 5 })
+    expectPoint(toSource(warpFor(300, 200, g), 0.2, 0.7), at(g, 0.2, 0.7))
+  })
+  it('leaves no empty corners', () => {
+    for (const distortion of [-100, 100])
+      for (const vertical of [-100, 0, 100]) {
+        const warp = warpFor(300, 200, geometry({ distortion, vertical, horizontal: 60 }))
+        for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0], [0, 0.5]] as const)
+          for (const value of toSource(warp, u, v)) expect(Math.abs(value - 0.5)).toBeLessThanOrEqual(0.501)
+      }
+  })
+  it('can be undone, which is how masks find their place on screen', () => {
+    const warp = warpFor(300, 200, bent)
+    expectPoint(fromSource(warp, ...toSource(warp, 0.3, 0.8)), [0.3, 0.8])
+  })
+  it('stays with the photo when it is turned or mirrored', () => {
+    const start = { ...bent, straighten: 0 }
+    const before = toSource(warpFor(300, 200, start), 0.2, 0.7)
+    expectPoint(toSource(warpFor(300, 200, { ...start, ...turnCrop(start) }), 1 - 0.7, 0.2), before)
+    expectPoint(toSource(warpFor(300, 200, { ...start, ...mirror(start) }), 0.8, 0.7), before)
+  })
+})
+
+describe('saved settings', () => {
+  it('fills in sliders that did not exist when the photo was saved', () => {
+    const old = JSON.parse(JSON.stringify(defaultSettings()))
+    delete old.denoise
+    delete old.masks
+    delete old.geometry.vertical
+    expect(fullSettings(old)).toEqual(defaultSettings())
+    expect(isDefault(old)).toBe(true)
+  })
+  it('copies a look without the crop or masks', () => {
+    expect(Object.keys(lookOnly(defaultSettings()))).not.toContain('geometry')
+    expect(Object.keys(lookOnly(defaultSettings()))).not.toContain('masks')
+  })
+})
+
+describe('white balance picker', () => {
+  it('turns the picked color gray', () => {
+    const { temp, tint } = neutralize([0.5, 0.4, 0.28])
+    const m = whiteBalanceMatrix(temp, tint)
+    const [r, g, b] = [0, 3, 6].map((i) => m[i]! * 0.5 + m[i + 1]! * 0.4 + m[i + 2]! * 0.28) as [number, number, number]
+    expect(r / g).toBeCloseTo(1, 1)
+    expect(b / g).toBeCloseTo(1, 1)
+    expect(temp).toBeLessThan(0)
   })
 })
 

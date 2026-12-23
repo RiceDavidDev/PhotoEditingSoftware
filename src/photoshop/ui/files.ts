@@ -31,9 +31,12 @@ export const browserHost: FileHost = {
   },
 };
 
+const RAW = /\.(cr2|cr3|crw|nef|nrw|arw|srf|sr2|dng|raf|orf|rw2|pef|srw|3fr|iiq)$/i;
+
 export const baseName = (file: string) => file.replace(/\.[^.]+$/, "") || "Untitled";
 
 export async function decodeImage(name: string, blob: Blob, maxSide: number): Promise<ImagePixels> {
+  if (RAW.test(name)) throw new Error(`${name} is a camera RAW file. Open it in the Lightroom side first, then send it here.`);
   let bmp: ImageBitmap;
   try { bmp = await createImageBitmap(blob); } catch { throw new Error(`${name} isn't an image this program can read.`); }
   const { width, height } = bmp, limit = Math.min(maxSide, MAX_SIDE);

@@ -29,20 +29,38 @@ const RANGES = ['shadows', 'midtones', 'highlights', 'global'] as const
 const RANGE_NAMES = { shadows: 'Shadows', midtones: 'Midtones', highlights: 'Highlights', global: 'Everywhere' }
 const capital = (word: string): string => word[0]!.toUpperCase() + word.slice(1)
 
-export function Panels({ settings }: { settings: DevelopSettings }) {
+interface Props {
+  settings: DevelopSettings
+  picking: boolean
+  onPick: () => void
+  onAuto: () => void
+}
+
+export function Panels({ settings, picking, onPick, onAuto }: Props) {
   const [mixing, setMixing] = useState<'h' | 's' | 'l'>('s')
   const basic = (key: Basic, label: string, extra: { min?: number; max?: number; step?: number; track?: string } = {}) => (
     <Slider key={key} label={label} value={settings[key]} onChange={(value) => adjust((s) => ({ ...s, [key]: value }))} onCommit={commit} {...extra} />
+  )
+  const geometry = (key: 'distortion' | 'vertical' | 'horizontal', label: string) => (
+    <Slider label={label} value={settings.geometry[key]} onChange={(value) => adjust((s) => ({ ...s, geometry: { ...s.geometry, [key]: value } }))} onCommit={commit} />
   )
   const grade = (change: Partial<DevelopSettings['grading']>) => adjust((s) => ({ ...s, grading: { ...s.grading, ...change } }))
 
   return (
     <>
       <Section title="Light" open>
+        <div className="section-tools">
+          <button onClick={onAuto}>Auto</button>
+        </div>
         {basic('exposure', 'Exposure', { min: -5, max: 5, step: 0.05 })}
         {LIGHT.map(([key, label]) => basic(key, label))}
       </Section>
       <Section title="Color" open>
+        <div className="section-tools">
+          <button aria-pressed={picking} title="Then click something that should be gray or white" onClick={onPick}>
+            {picking ? 'Click something gray' : 'Pick white balance'}
+          </button>
+        </div>
         {basic('temp', 'Temperature', { track: 'linear-gradient(to right, #4a78c8, #8a8a8a, #cda040)' })}
         {basic('tint', 'Tint', { track: 'linear-gradient(to right, #4f9e55, #8a8a8a, #b45aa8)' })}
         {basic('vibrance', 'Vibrance')}
@@ -79,10 +97,24 @@ export function Panels({ settings }: { settings: DevelopSettings }) {
         <Slider label="Blending" min={0} value={settings.grading.blending} onChange={(blending) => grade({ blending })} onCommit={commit} />
         <Slider label="Balance" value={settings.grading.balance} onChange={(balance) => grade({ balance })} onCommit={commit} />
       </Section>
-      <Section title="Detail and effects">
-        {basic('clarity', 'Clarity')}
+      <Section title="Noise and sharpening">
+        {basic('denoise', 'Reduce grain', { min: 0 })}
+        {basic('denoiseColor', 'Reduce color noise', { min: 0 })}
         {basic('sharpen', 'Sharpening', { min: 0 })}
+        <p className="hint">Zoom to 100% to judge these.</p>
+      </Section>
+      <Section title="Effects">
+        {basic('texture', 'Texture')}
+        {basic('clarity', 'Clarity')}
+        {basic('dehaze', 'Dehaze')}
         {basic('vignette', 'Vignette')}
+        {basic('grain', 'Film grain', { min: 0 })}
+        {basic('grainSize', 'Grain size', { min: 0 })}
+      </Section>
+      <Section title="Lens and perspective">
+        {geometry('distortion', 'Distortion')}
+        {geometry('vertical', 'Vertical')}
+        {geometry('horizontal', 'Horizontal')}
       </Section>
     </>
   )

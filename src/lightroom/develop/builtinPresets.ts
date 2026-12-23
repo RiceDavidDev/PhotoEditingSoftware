@@ -1,11 +1,15 @@
 import { defaultSettings, lookOnly } from '@shared/settings'
 import type { DevelopSettings, Preset } from '@shared/types'
 
-/** Each preset starts from neutral, so applying one replaces the previous look. */
+/**
+ * Each preset starts from neutral, so applying one replaces the previous look.
+ * Noise and sharpening depend on the photo and not on the look, so they stay.
+ */
 function preset(name: string, change: (look: DevelopSettings) => void): Preset {
   const settings = defaultSettings()
   change(settings)
-  return { id: `builtin-${name}`, name, settings: lookOnly(settings) }
+  const { denoise: _denoise, denoiseColor: _color, sharpen: _sharpen, ...look } = lookOnly(settings)
+  return { id: `builtin-${name}`, name, settings: look }
 }
 
 export const BUILTIN_PRESETS: Preset[] = [

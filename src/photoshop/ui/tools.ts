@@ -1,6 +1,7 @@
 // What the mouse or pen does for each tool. A tool gets positions in image
 // pixels and calls the Editor. It knows nothing about zoom or the GPU.
 import type { Editor } from "../model/editor.ts";
+import { union } from "../model/types.ts";
 import type { Point, Rect } from "../model/types.ts";
 import { ellipseSelection, featherSelection, polygonSelection, rectSelection, wandSelection } from "../pixels/selection.ts";
 import type { CombineMode } from "../pixels/selection.ts";
@@ -34,12 +35,15 @@ export interface ToolSettings {
   contiguous: boolean;
   fillGrow: number; // content-aware fill also replaces this many pixels around the selection
   fillNewLayer: boolean;
+  snap: boolean; // moving layers catches on edges and centres
+  clickPicks: boolean; // the move tool selects the layer under the mouse
 }
 
 export const defaultSettings = (): ToolSettings => ({
   tool: "brush", foreground: [0, 0, 0], background: [255, 255, 255],
   size: 60, hardness: 50, opacity: 100, flow: 100, pressureSize: true,
   combine: "replace", feather: 0, tolerance: 32, contiguous: true, fillGrow: 4, fillNewLayer: false,
+  snap: true, clickPicks: false,
 });
 
 export interface ToolContext {
@@ -47,11 +51,15 @@ export interface ToolContext {
   settings: ToolSettings;
   /** Draws the outline of a selection while it is being dragged. null clears it. */
   outline(points: Point[] | null): void;
+  /** Shows lines where a moving layer has caught on something. */
+  guides(xs: number[], ys: number[]): void;
+  /** Size of one screen pixel, in image pixels. */
+  pixelSize: number;
   settingsChanged(): void;
   say(message: string): void;
 }
 
-export interface Pointer extends Point { pressure: number; shift: boolean; alt: boolean }
+export interface Pointer extends Point { pressure: number; shift: boolean; alt: boolean; ctrl: boolean }
 export interface Drag { move(p: Pointer): void; up(p: Pointer): void }
 
 /** Starts the current tool. Returns what to do while the button is held. */
@@ -68,13 +76,23 @@ export function startTool(c: ToolContext, p: Pointer): Drag | null {
       return { move: (q) => e.strokeTo(q.x, q.y, q.pressure), up: () => e.endStroke() };
     }
     case "move": {
+      if (s.clickPicks !== p.ctrl) { // Ctrl does the opposite of the setting
+        const hit = e.layerAt(p.x, p.y);
+        if (!hit) return null;
+        if (p.shift) e.select(hit.id, "pixels", "toggle"); else if (!e.isSelected(hit.id)) e.select(hit.id);
+      }
+      const snap = snapper(e, 6 * c.pixelSize);
       let mx = 0, my = 0; // whole pixels moved so far
       return {
         move(q) {
-          const dx = Math.round(q.x - p.x) - mx, dy = Math.round(q.y - p.y) - my;
-          e.moveBy(dx, dy); mx += dx; my += dy;
+          let x = q.x - p.x, y = q.y - p.y;
+          if (q.shift) { if (Math.abs(x) > Math.abs(y)) y = 0; else x = 0; }
+          const to = s.snap ? snap(x, y) : { x: Math.round(x), y: Math.round(y), xs: [], ys: [] };
+          e.moveBy(to.x - mx, to.y - my);
+          mx = to.x; my = to.y;
+          c.guides(to.xs, to.ys);
         },
-        up: () => e.endGesture(),
+        up() { c.guides([], []); e.endGesture(); },
       };
     }
     case "rect":
@@ -130,6 +148,31 @@ export function startTool(c: ToolContext, p: Pointer): Drag | null {
     }
     default: return null; // hand and zoom belong to the viewport
   }
+}
+
+/**
+ * Finds small corrections that line the moving layers up with the canvas or with
+ * other layers: left, centre and right, and the same for top to bottom.
+ */
+function snapper(e: Editor, reach: number) {
+  const moving = e.selected.flatMap((l) => e.boundsOf(l) ?? []);
+  const still = e.state.layers.filter((l) => l.visible && !e.isSelected(l.id)).flatMap((l) => e.boundsOf(l) ?? []);
+  const box = moving.length ? moving.reduce(union) : null;
+  const xs = [e.canvasRect, ...still].flatMap((r) => [r.x, r.x + r.w / 2, r.x + r.w]);
+  const ys = [e.canvasRect, ...still].flatMap((r) => [r.y, r.y + r.h / 2, r.y + r.h]);
+  const catchOn = (lines: number[], start: number, size: number, d: number) => {
+    let best = reach, to = Math.round(d), line: number[] = [];
+    for (const own of [start, start + size / 2, start + size]) for (const l of lines) {
+      const off = Math.abs(l - own - d);
+      if (off < best) { best = off; to = Math.round(l - own); line = [l]; }
+    }
+    return { to, line };
+  };
+  return (dx: number, dy: number) => {
+    if (!box) return { x: Math.round(dx), y: Math.round(dy), xs: [], ys: [] };
+    const x = catchOn(xs, box.x, box.w, dx), y = catchOn(ys, box.y, box.h, dy);
+    return { x: x.to, y: y.to, xs: x.line, ys: y.line };
+  };
 }
 
 const inside = (p: Point, w: number, h: number) => p.x >= 0 && p.y >= 0 && p.x < w && p.y < h;

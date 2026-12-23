@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type MouseEvent } from 'react'
 import { isDefault } from '@shared/settings'
 import type { Photo } from '@shared/types'
 import { PresetList } from '../develop/PresetList'
-import { addFolder, complain, copyLook, open, pasteLook, removeFolder, useStore, visiblePhotos, type Filter } from '../store'
+import { addFolder, clearFiles, complain, copyLook, ONE_BY_ONE, open, pasteLook, removeFolder, useStore, visiblePhotos, type Filter } from '../store'
 import { RatingControls } from '../ui/Rating'
 import { useThumb } from './thumbs'
 
@@ -35,7 +35,7 @@ const Tile = memo(function Tile({ photo, selected, onPick }: { photo: Photo; sel
 })
 
 export function LibraryView() {
-  const { folders, photos, filter, selected, activeId, copied, ready } = useStore()
+  const { folders, files, photos, filter, selected, activeId, copied, ready } = useStore()
   const [size, setSize] = useState(190)
   const list = useMemo(() => visiblePhotos(photos, filter), [photos, filter])
   const chosen = useMemo(() => new Set(selected), [selected])
@@ -63,10 +63,10 @@ export function LibraryView() {
   const active = photos.find((photo) => photo.id === activeId)
 
   if (!ready) return <p className="empty">Loading your library…</p>
-  if (folders.length === 0) {
+  if (folders.length === 0 && files.length === 0) {
     return (
       <div className="empty">
-        <h1>Add a folder of photos to begin</h1>
+        <h1>Drop photos or a folder here to begin</h1>
         <p>Your files stay where they are and are never changed. JPEG, PNG, WebP, AVIF and most camera RAW files work.</p>
         <button className="primary" onClick={() => void addFolder().catch(complain)}>
           Add folder
@@ -94,6 +94,16 @@ export function LibraryView() {
             </button>
           </div>
         ))}
+        {files.length > 0 && (
+          <div className="row">
+            <button className="plain" aria-pressed={filter.folder === ONE_BY_ONE} onClick={() => setFilter({ folder: ONE_BY_ONE })}>
+              Single photos
+            </button>
+            <button className="plain quiet" title="Take these photos out of the library. The files stay." onClick={() => void clearFiles().catch(complain)}>
+              Remove
+            </button>
+          </div>
+        )}
         <button onClick={() => void addFolder().catch(complain)}>Add folder</button>
         <PresetList />
         <p className="hint">Presets apply to every selected photo.</p>

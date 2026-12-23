@@ -13,7 +13,7 @@ const sum = (b: ArrayLike<number>) => Array.from(b).reduce((x, y) => x + y, 0);
 function layer(w: number, h: number, rgba: number[], extra: Partial<Layer> = {}): Layer {
   const pixels = bytes(w * h * 4);
   for (let i = 0; i < pixels.length; i++) pixels[i] = rgba[i % 4];
-  return { id: 1, name: "", visible: true, opacity: 1, blend: "normal", x: 0, y: 0, w, h, pixels, mask: null, maskEnabled: true, ...extra };
+  return { id: 1, name: "", visible: true, opacity: 1, blend: "normal", x: 0, y: 0, w, h, pixels, mask: null, maskEnabled: true, origin: null, ...extra };
 }
 
 test("known blend results", () => {

@@ -8,9 +8,15 @@
 import { BLEND_MODES } from "../pixels/blend.ts";
 import { intersect, union } from "../model/types.ts";
 import type { Bytes, DocState, Rect } from "../model/types.ts";
+import { inverseQuadMatrix, resample } from "../pixels/transform.ts";
+import type { Quad, Resampler } from "../pixels/transform.ts";
+import { makeGpuResampler } from "./resample.ts";
 import { LAYER_FRAGMENT, PRESENT_FRAGMENT, VERTEX } from "./shaders.ts";
 
 export interface View { zoom: number; panX: number; panY: number }
+
+/** A layer in the middle of a transform: draw this picture on these corners instead. */
+export interface Warp { pixels: Bytes; mask: Bytes | null; w: number; h: number; quad: Quad }
 
 interface CachedTexture { tex: WebGLTexture; w: number; h: number; channels: 1 | 4; dirty: Rect | null; mipsStale: boolean }
 interface Program { id: WebGLProgram; at(name: string): WebGLUniformLocation | null }
@@ -28,6 +34,7 @@ export class Compositor {
   // Keyed by the pixel buffer itself: a new buffer means a new texture.
   private textures = new Map<Bytes, CachedTexture>();
   private lost = false;
+  private gpuResample!: Resampler;
 
   constructor(canvas: HTMLCanvasElement, onRestored: () => void) {
     this.canvas = canvas;
@@ -52,6 +59,7 @@ export class Compositor {
     this.float = gl.getExtension("EXT_color_buffer_float") !== null;
     this.layerProgram = this.compile(LAYER_FRAGMENT);
     this.presentProgram = this.compile(PRESENT_FRAGMENT);
+    this.gpuResample = makeGpuResampler(gl, (f) => this.compile(f));
     this.blank = this.newTexture(gl.NEAREST, gl.NEAREST);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     gl.bindVertexArray(gl.createVertexArray());
@@ -81,6 +89,12 @@ export class Compositor {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return tex;
   }
+
+  /** Redraws a transformed layer, on the CPU if the graphics card can't. */
+  readonly resample: Resampler = (...args) => {
+    if (!this.lost) try { return this.gpuResample(...args); } catch { /* use the slower way below */ }
+    return resample(...args);
+  };
 
   /** Note that part of a buffer changed. It is uploaded at the next draw. */
   markDirty(buffer: Bytes, area: Rect): void {
@@ -122,8 +136,8 @@ export class Compositor {
   }
 
   /** Free textures whose buffers are no longer in the document. */
-  private prune(doc: DocState): void {
-    const used = new Set<Bytes | null>([doc.selection, ...doc.layers.flatMap((l) => [l.pixels, l.mask])]);
+  private prune(doc: DocState, warps: Map<number, Warp>): void {
+    const used = new Set<Bytes | null>([doc.selection, ...[...warps.values()].flatMap((l) => [l.pixels, l.mask]), ...doc.layers.flatMap((l) => [l.pixels, l.mask])]);
     for (const [buffer, t] of this.textures) {
       if (!used.has(buffer)) { this.gl.deleteTexture(t.tex); this.textures.delete(buffer); }
     }
@@ -159,10 +173,10 @@ export class Compositor {
   }
 
   /** Combines all visible layers. Call when the image, view or window changed. */
-  composite(doc: DocState, view: View): void {
+  composite(doc: DocState, view: View, warps: Map<number, Warp> = new Map()): void {
     if (this.lost) return;
     const gl = this.gl, p = this.layerProgram;
-    this.prune(doc);
+    this.prune(doc, warps);
     this.resizeTargets();
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[0].fbo);
@@ -172,16 +186,26 @@ export class Compositor {
     this.use(p, doc, view);
     for (const l of doc.layers) {
       if (!l.visible || l.opacity <= 0) continue;
-      const masked = l.mask !== null && l.maskEnabled;
+      const warp = warps.get(l.id), from = warp ?? l;
+      const masked = from.mask !== null && l.maskEnabled;
       gl.activeTexture(gl.TEXTURE0);
-      const pixels = this.textureFor(l.pixels, l.w, l.h, 4, true);
-      const mask = masked ? this.textureFor(l.mask!, l.w, l.h, 1, true) : this.blank;
+      const pixels = this.textureFor(from.pixels, from.w, from.h, 4, true);
+      // Crisp squares when zoomed in on pixels, smooth while a layer is being stretched.
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, warp ? gl.LINEAR : gl.NEAREST);
+      const mask = masked ? this.textureFor(from.mask!, from.w, from.h, 1, true) : this.blank;
       const next = 1 - this.result;
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[next].fbo);
       this.bind(p, 0, "uBelow", this.targets[this.result].tex);
       this.bind(p, 1, "uLayer", pixels);
       this.bind(p, 2, "uMask", mask);
       gl.uniform4f(p.at("uRect"), l.x, l.y, l.w, l.h);
+      gl.uniform1i(p.at("uWarped"), warp ? 1 : 0);
+      if (warp) {
+        const m = inverseQuadMatrix(warp.quad, warp.w, warp.h);
+        // To 0..1 across the picture. The last argument order is column by column.
+        for (let k = 0; k < 3; k++) { m[k] /= warp.w; m[3 + k] /= warp.h; }
+        gl.uniformMatrix3fv(p.at("uToLayer"), false, [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
+      }
       gl.uniform1f(p.at("uOpacity"), l.opacity);
       gl.uniform1i(p.at("uHasMask"), masked ? 1 : 0);
       gl.uniform1i(p.at("uMode"), BLEND_MODES.indexOf(l.blend));

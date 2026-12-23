@@ -58,6 +58,8 @@ uniform vec2 uDocSize;
 uniform float uOpacity;
 uniform bool uHasMask;
 uniform int uMode;
+uniform bool uWarped;     // being resized or rotated right now
+uniform mat3 uToLayer;    // canvas position to layer position, when warped
 out vec4 result;
 ${VIEW}
 float burn(float b, float s) { return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s); }
@@ -92,13 +94,15 @@ ${BLEND_MODES.map((m, i) => `    case ${i}: return ${expand(FORMULAS[m])};`).joi
 void main() {
   vec4 below = texelFetch(uBelow, ivec2(gl_FragCoord.xy), 0); // colour is multiplied by alpha
   vec2 doc = docAt(gl_FragCoord.xy);
-  vec2 uv = (doc - uRect.xy) / uRect.zw;
+  vec3 warped = uToLayer * vec3(doc, 1.0);
+  vec2 uv = uWarped ? warped.xy / warped.z : (doc - uRect.xy) / uRect.zw;
   // Read the textures before any early exit: they need neighbouring pixels to
   // work out how blurred a zoomed-out view should be.
   vec4 src = texture(uLayer, uv);
   float mask = texture(uMask, uv).r;
   result = below;
   if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return;
+  if (uWarped && warped.z <= 0.0) return;
   if (any(lessThan(doc, vec2(0.0))) || any(greaterThanEqual(doc, uDocSize))) return;
   if (src.a <= 0.0) return;
   float a = src.a * uOpacity * (uHasMask ? mask : 1.0);

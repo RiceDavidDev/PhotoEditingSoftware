@@ -1,6 +1,7 @@
 // The data that makes up a layered image. Everything else in this folder
 // either changes these objects (editor.ts) or draws them (gpu/compositor.ts).
 import type { BlendMode } from "../pixels/blend.ts";
+import type { Quad } from "../pixels/transform.ts";
 
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Point { x: number; y: number }
@@ -10,6 +11,17 @@ export type Bytes = Uint8ClampedArray<ArrayBuffer>;
 
 /** Plain image: RGBA, sRGB, alpha not multiplied into the colour, top row first. */
 export interface ImagePixels { name: string; width: number; height: number; pixels: Bytes }
+
+/**
+ * What a resized or rotated layer looked like before. The next transform starts
+ * from this and not from the already changed pixels, so shrinking a layer and
+ * enlarging it again brings the detail back. Painting on the layer clears it.
+ */
+export interface Origin {
+  pixels: Bytes; mask: Bytes | null;
+  w: number; h: number;
+  quad: Quad; // where its corners are, measured from the layer's x, y
+}
 
 export interface Layer {
   id: number;
@@ -23,6 +35,7 @@ export interface Layer {
   pixels: Bytes; // w * h * 4
   mask: Bytes | null; // w * h, 255 = show, 0 = hide
   maskEnabled: boolean;
+  origin: Origin | null;
 }
 
 export interface DocState {

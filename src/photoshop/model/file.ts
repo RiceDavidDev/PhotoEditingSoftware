@@ -7,13 +7,13 @@ import type { Bytes, DocState, Layer } from "./types.ts";
 const MAGIC = "PESLAYR1";
 export const MAX_SIDE = 30000;
 
-type LayerInfo = Omit<Layer, "pixels" | "mask"> & { hasMask: boolean };
+type LayerInfo = Omit<Layer, "pixels" | "mask" | "origin"> & { hasMask: boolean };
 interface Header { width: number; height: number; activeId: number | null; layers: LayerInfo[] }
 
 export async function saveLayers(s: DocState): Promise<Blob> {
   const header: Header = {
     width: s.width, height: s.height, activeId: s.activeId,
-    layers: s.layers.map(({ pixels: _p, mask, ...info }) => ({ ...info, hasMask: mask !== null })),
+    layers: s.layers.map(({ pixels: _p, mask, origin: _o, ...info }) => ({ ...info, hasMask: mask !== null })),
   };
   const json = new TextEncoder().encode(JSON.stringify(header));
   const size = new Uint8Array(4);
@@ -51,7 +51,7 @@ function parse(raw: ArrayBuffer): DocState {
     if (!BLEND_MODES.includes(i.blend) || !Number.isInteger(i.id) || !Number.isInteger(i.x) || !Number.isInteger(i.y)) throw new Error("bad layer");
     return {
       id: i.id, name: String(i.name), visible: !!i.visible, opacity: Math.min(1, Math.max(0, Number(i.opacity))),
-      blend: i.blend, x: i.x, y: i.y, w, h: ht, maskEnabled: !!i.maskEnabled,
+      blend: i.blend, x: i.x, y: i.y, w, h: ht, maskEnabled: !!i.maskEnabled, origin: null,
       pixels: take(w * ht * 4), mask: i.hasMask ? take(w * ht) : null,
     };
   });

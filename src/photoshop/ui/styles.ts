@@ -29,6 +29,13 @@ export const STYLES = `
 .ps-canvas, .ps-overlay { position:absolute; inset:0; width:100%; height:100%; display:block; }
 .ps-overlay, .ps-brush-ring { pointer-events:none; }
 .ps-outline { fill:none; stroke:#fff; stroke-width:1; stroke-dasharray:4 4; filter:drop-shadow(0 0 1px #000); }
+.ps-guide { stroke:#f0f; stroke-width:1; }
+.ps-frame { fill:none; stroke:var(--on); stroke-width:1.5; }
+.ps-handles { fill:#fff; stroke:var(--on); stroke-width:1.5; }
+.ps-options input[type=number] { width:76px; }
+.ps-options .ps-buttons { flex-wrap:nowrap; }
+.ps-options .ps-buttons button { padding:4px 7px; }
+.ps-root button.main { background:var(--on); border-color:var(--on); color:#fff; }
 .ps-brush-ring { position:absolute; left:0; top:0; display:none; border:1px solid #fff; border-radius:50%; box-shadow:0 0 0 1px #0009, inset 0 0 0 1px #0009; }
 .ps-layers { grid-area:layers; background:var(--panel); border-left:1px solid var(--line); padding:10px; display:flex; flex-direction:column; gap:8px; min-height:0; overflow-y:auto; }
 .ps-layers h2 { font-size:13px; font-weight:600; margin:0; }
@@ -37,6 +44,9 @@ export const STYLES = `
 .ps-layer-list { list-style:none; margin:0; padding:0; flex:1 1 120px; min-height:120px; overflow-y:auto; border:1px solid var(--line); border-radius:4px; background:#242424; }
 .ps-layer { display:flex; align-items:center; gap:6px; padding:4px 6px; border-bottom:1px solid var(--line); }
 .ps-layer.active { background:#3b4855; }
+.ps-layer.also { background:#323b44; }
+.ps-layer.drop-above { box-shadow:inset 0 2px 0 var(--on); } .ps-layer.drop-below { box-shadow:inset 0 -2px 0 var(--on); }
+.ps-layers[inert], .ps-tools[inert] { opacity:.45; }
 .ps-layer.hidden .ps-eye { opacity:.3; }
 .ps-root .ps-layer button { background:none; border-color:transparent; padding:2px; flex:none; }
 .ps-root .ps-layer .ps-thumb { width:42px; height:42px; display:grid; place-items:center; border:2px solid transparent; }
@@ -53,5 +63,6 @@ export const STYLES = `
 .ps-root dialog form { display:grid; gap:12px; } .ps-root dialog label { display:flex; justify-content:space-between; gap:16px; align-items:center; }
 .ps-root dialog .ps-buttons { justify-content:flex-end; } .ps-root dialog p { margin:0; max-width:320px; }
 .ps-root progress { width:280px; accent-color:var(--on); }
-.ps-drop { outline:3px solid var(--on); outline-offset:-3px; }
+.ps-drop-hint { display:none; position:absolute; inset:0; z-index:10; place-items:center; pointer-events:none; background:#000a; border:3px solid var(--on); font-size:22px; }
+.ps-drop .ps-drop-hint { display:grid; }
 `;

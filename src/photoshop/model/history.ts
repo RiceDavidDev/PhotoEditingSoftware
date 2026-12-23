@@ -131,7 +131,7 @@ function apply(step: Step, side: "before" | "after", changed: (b: Bytes, r: Rect
 function stepCost(before: DocState, after: DocState, patches: Patch[]): number {
   let n = 0;
   for (const p of patches) for (const t of p.tiles) n += t.before.length * 2;
-  const buffers = (s: DocState) => new Set([s.selection, ...s.layers.flatMap((l) => [l.pixels, l.mask])]);
+  const buffers = (s: DocState) => new Set([s.selection, ...s.layers.flatMap((l) => [l.pixels, l.mask, l.origin?.pixels, l.origin?.mask])]);
   const a = buffers(before), b = buffers(after);
   for (const x of a) if (x && !b.has(x)) n += x.length;
   for (const x of b) if (x && !a.has(x)) n += x.length;

@@ -25,6 +25,61 @@ export interface CropRect {
   h: number
 }
 
+export interface MaskLook {
+  exposure: number
+  contrast: number
+  highlights: number
+  shadows: number
+  temp: number
+  tint: number
+  saturation: number
+  clarity: number
+}
+
+/** One pass of the brush. */
+export interface Stroke {
+  /** x, y, x, y and so on, as fractions of the original file. */
+  points: number[]
+  /** Radius, as a fraction of half the photo's diagonal. */
+  size: number
+  /** 0 to 100. */
+  softness: number
+  erase: boolean
+}
+
+/** A blemish, covered with a copy of a clean area nearby. */
+export interface Spot {
+  id: string
+  points: number[]
+  size: number
+  /** How far away the clean area is, as fractions of the original file. */
+  dx: number
+  dy: number
+}
+
+/**
+ * An adjustment that reaches only part of the photo. Positions are fractions of
+ * the original file, so a mask stays on its subject when the photo is cropped,
+ * turned or straightened.
+ */
+export interface Mask {
+  id: string
+  /** linear: full strength at the start point, none past the end point. */
+  kind: 'linear' | 'radial' | 'brush'
+  /** Start of a gradient, or center of a circle. */
+  x: number
+  y: number
+  /** linear: the end point. radial: the two radii, as fractions of the width and height. */
+  x2: number
+  y2: number
+  /** radial only, 0 to 100: how softly the edge fades. */
+  feather: number
+  invert: boolean
+  /** brush only, oldest first. */
+  strokes?: Stroke[]
+  look: MaskLook
+}
+
 /**
  * Every edit made on the Develop side. This is a recipe, not pixels: the
  * original file is never changed, and the GPU replays the recipe to draw it.
@@ -43,8 +98,16 @@ export interface DevelopSettings {
   clarity: number
   vibrance: number
   saturation: number
-  /** 0 to 100. */
+  dehaze: number
+  texture: number
+  /** 0 to 100, like the four below. */
   sharpen: number
+  /** Smooths grainy brightness noise. */
+  denoise: number
+  /** Smooths blotches and speckles of color. */
+  denoiseColor: number
+  grain: number
+  grainSize: number
   vignette: number
   curves: { rgb: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
   mixer: Record<MixerBand, { h: number; s: number; l: number }>
@@ -63,8 +126,14 @@ export interface DevelopSettings {
     flip: boolean
     /** Degrees, -45 to 45. */
     straighten: number
+    /** Positive straightens lines that bow outwards, as wide lenses make them. */
+    distortion: number
+    vertical: number
+    horizontal: number
     crop: CropRect
   }
+  masks: Mask[]
+  spots: Spot[]
 }
 
 export type Flag = 'pick' | 'reject' | null
@@ -94,6 +163,8 @@ export interface Preset {
 
 export interface LibraryState {
   folders: string[]
+  /** Photos added one by one instead of with their folder. */
+  files: string[]
   photos: Photo[]
   presets: Preset[]
 }
@@ -104,6 +175,10 @@ export interface AppApi {
     load(): Promise<LibraryState>
     /** Shows a folder picker. Resolves to null if cancelled. */
     addFolder(): Promise<LibraryState | null>
+    /** Adds dropped folders and photos. Resolves with the ids of the photos that came in. */
+    addDropped(files: File[]): Promise<{ library: LibraryState; added: string[] }>
+    /** Forgets every photo that was added one by one. The files stay untouched. */
+    clearFiles(): Promise<LibraryState>
     /** Forgets the folder. Its photos and their saved edits stay untouched. */
     removeFolder(folder: string): Promise<LibraryState>
     saveRecord(id: string, record: PhotoRecord): Promise<void>

@@ -1,8 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useState, type DragEvent } from 'react'
 import { DevelopView } from './develop/DevelopView'
 import { ExportDialog } from './export/ExportDialog'
 import { LibraryView } from './library/LibraryView'
-import { copyLook, flag, loadLibrary, open, pasteLook, rate, redo, step, undo, useStore, visiblePhotos } from './store'
+import { addDropped, complain, copyLook, flag, loadLibrary, open, pasteLook, rate, redo, step, undo, useStore, visiblePhotos } from './store'
 
 function onKey(event: KeyboardEvent): void {
   const { view, activeId, exporting, photos, filter } = useStore.getState()
@@ -40,8 +40,26 @@ export function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+  // Moving over a child fires "leave" on its parent, so count the ins and outs.
+  const [depth, setDepth] = useState(0)
+  const hasFiles = (event: DragEvent): boolean => !exporting && event.dataTransfer.types.includes('Files')
   return (
-    <div className="app">
+    <div
+      className="app"
+      onDragEnter={(event) => hasFiles(event) && setDepth((n) => n + 1)}
+      onDragLeave={(event) => hasFiles(event) && setDepth((n) => Math.max(0, n - 1))}
+      onDragOver={(event) => {
+        if (!hasFiles(event)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDrop={(event) => {
+        if (!hasFiles(event)) return
+        event.preventDefault()
+        setDepth(0)
+        addDropped([...event.dataTransfer.files]).catch(complain)
+      }}
+    >
       <header>
         <nav aria-label="Workspace">
           <button aria-pressed={view === 'library'} title="Press G" onClick={() => useStore.setState({ view: 'library' })}>
@@ -57,6 +75,7 @@ export function App() {
       </header>
       {view === 'library' ? <LibraryView /> : <DevelopView />}
       {exporting && <ExportDialog />}
+      {depth > 0 && <div className="drop">Drop to add to your library</div>}
       {message && (
         <div className="message" role="status">
           {message}
